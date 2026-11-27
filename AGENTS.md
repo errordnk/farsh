@@ -55,7 +55,15 @@ over the shell screen.
 - F4 is the internal editor: fresh over the whole screen (`Viewer::open_edit`,
   `fresh_view::editor_options`), Far's status bar on top, the key bar below
   (F2 save, F6 viewer, F10/Esc quit and ask about changes, Shift+F10 save and
-  quit). F3's viewer is the same screen read-only; F6 switches. The paragraph
+  quit). F3's viewer is the same screen read-only; F6 switches. F7 is Far's
+  Search dialog (`viewer::search_dialog`: search for, Word/Selection, Case
+  sensitive, Whole words, Regular expressions, Fuzzy grey; Find next, Find
+  previous, All with the list of lines, Cancel) in the viewer AND the editor
+  of a text file, Shift+F7 the next match, Alt+F7 the previous; the end of the
+  file asks to continue from the other side (the user's request of
+  2026-11-27). A picture or a document Som shows has no F7. The search itself
+  is fresh's (`SearchQuery`, the window's highlights); the parameters are
+  `App::editor_search`, kept from F3 to F4 and back. The paragraph
   below is the EXTERNAL editor (`Editor.UseExternalEditor`, Alt+F4): it runs
   in the shell as a typed command (`src/editor.rs`). When
   the shell shows its next prompt (`Shell::prompts`, counted from the OSC 7

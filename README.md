@@ -81,7 +81,8 @@ a console dump — cell by cell, attribute by attribute, not by eye.
   the session up.
 - **A real editor.** `F4` and `F3` are the built-in modern editor
   [fresh](https://github.com/errordnk/fresh): tree-sitter highlighting, mouse,
-  selection, search — inside Far's status bar and key bar. `Ctrl+Q` shows the
+  selection, search by `F7`, Far's own dialog, in the editor and in the viewer
+  alike — inside Far's status bar and key bar. `Ctrl+Q` shows the
   highlighted text of the file under the cursor.
 - **Archives as folders.** arclite, ported: 7z, zip, tar and gzip open with
   Enter and are browsed like folders. Extracting, creating, adding to and
@@ -204,14 +205,27 @@ knowing in case you have forgotten.
 | `Tab` | the other panel (without the panels Tab is your shell's completion) |
 | `Ctrl+E` `Ctrl+X` | shell history back / forward (the arrows move the panel cursor) |
 | `F3` `F4` `Ctrl+Q` | view, edit, quick view in the other panel |
-| `F5` `F6` `F7` `F8` | copy, move, make folder, delete |
-| `Alt+F7` | find file |
+| `F7` `Shift+F7` `Alt+F7` | in the viewer and the editor (text files): search, next, previous |
+| `F5` `F6` `F7` `F8` | over the panels: copy, move, make folder, delete |
+| `Alt+F7` | over the panels: find file |
 | `F9` | the menu: Left, Files, Commands, Options (Themes is there), Right |
 | `Ctrl+1`…`Ctrl+0` | Far's ten view modes |
 | `Ctrl+F3`…`Ctrl+F12` | sorting |
 | `F1` | Far's help, with links |
 | `far:config` + `Enter` | every setting |
 | `F10` | quit |
+
+`F7` is Far's Search dialog, the same in the viewer (`F3`) and in the editor
+(`F4`) of a text file: what to search for, with `Word` and `Selection` taking
+the word under the cursor or the selected text, and `Case sensitive`, `Whole
+words` and `Regular expressions` as in Far. `Find next` and `Find previous`
+leave the dialog and go to a match; `Shift+F7` and `Alt+F7` then step to the
+next and the previous one, and at the end of the file (its beginning, when
+going back) Far asks whether to continue from the other side. `All` lists
+every line with a match, and choosing one goes to it. The matches are
+highlighted in the text. The last search is kept while farsh runs and is
+shared by the viewer and the editor. A picture, a video or a document that Som
+shows has nothing to search: `F7` does nothing there.
 
 ## License
 

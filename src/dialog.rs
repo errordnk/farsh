@@ -26,6 +26,10 @@ use crate::palette;
 pub enum Action {
     /// Esc or F10 in the editor with unsaved changes: Save, Do not save, Cancel.
     EditorClose,
+    /// F7 in the editor: what to search for (with the word and selection at the cursor).
+    EditorSearch { word: String, selection: String },
+    /// Search in the editor reached the end or beginning: continue from the other side?
+    EditorSearchWrap { forward: bool },
     Copy(Vec<PathBuf>),
     Move(Vec<PathBuf>),
     MkDir,

@@ -325,8 +325,16 @@ F3; в F4 — решение ниже.
 - Шаг 5, первая часть СДЕЛАНА (2026-11-07): F4 — тот же экран, сеанс правится
   (`Viewer::open_edit`): F2 сохранить, F6 ⇄ просмотр, F10/Esc выход с вопросом
   «Save / Do not save / Cancel» (`Action::EditorClose`), Shift+F10 сохранить и
-  выйти, F12 экраны; настройки Editor.TabSize и Editor.ShowKeyBar. Осталось:
-  keymap far.json, диалоги Far (поиск/замена F7, Goto, кодировка F8), остальные
+  выйти, F12 экраны; настройки Editor.TabSize и Editor.ShowKeyBar.
+- Шаг 5, вторая часть СДЕЛАНА (2026-11-27): поиск F7 — диалог Far
+  (`viewer::search_dialog`: Search for, кнопки Word и Selection, Case sensitive,
+  Whole words, Regular expressions; Fuzzy search серое; Find next, Find
+  previous, All — список строк с совпадениями, Cancel). Работает и в F3, и в
+  F4 текстового файла; Shift+F7 — следующее совпадение, Alt+F7 — предыдущее,
+  в конце (начале) файла Far спрашивает, продолжать ли с другого края.
+  Совпадения подсвечивает fresh (`SearchQuery`, подсветка окна), параметры
+  хранятся в `App::editor_search` и общие для F3 и F4. Осталось: замена
+  (Ctrl+F7), keymap far.json, Goto, кодировка F8, остальные
   настройки Far, строка статуса с позицией, Shift+F4 новый файл.
 
 ### Порядок (уточнён 2026-11-07)

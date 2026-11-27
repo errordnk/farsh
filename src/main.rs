@@ -323,6 +323,8 @@ struct App {
     hl_section: u8,
     /// Viewers sent to the background (F12, the screens list).
     screens: Vec<Viewer>,
+    /// Last F7 search parameters in the built-in editor.
+    editor_search: viewer::SearchParams,
 }
 
 /// A file being edited in the shell (F4), started at the shell's prompt
@@ -377,6 +379,7 @@ impl App {
             hl_pending: None,
             hl_section: 0,
             screens: Vec::new(),
+            editor_search: viewer::SearchParams::default(),
         })
     }
 
@@ -551,6 +554,10 @@ impl App {
                 Overlay::FarConfig(config) => config.paint(frame),
                 // the help stays in sight under its search dialog and messages
                 Overlay::Help(help) => help.paint(frame),
+                // the editor/viewer stays in sight under its search and save dialogs
+                Overlay::Viewer(viewer) => {
+                    viewer.paint(frame);
+                }
                 _ => {}
             }
         }
@@ -687,6 +694,9 @@ impl App {
                     let buttons = [("Save", "save"), ("Do not save", "discard"), ("Cancel", "cancel")];
                     self.overlay = Overlay::Dialog(Dialog::message("Editor", &lines, &buttons, true, Action::EditorClose));
                 }
+                viewer::Outcome::Search => self.open_editor_search(viewer),
+                viewer::Outcome::SearchNext => self.repeat_editor_search(viewer, true),
+                viewer::Outcome::SearchPrev => self.repeat_editor_search(viewer, false),
             },
             Overlay::List(list) => self.list_key(*list, key),
             Overlay::ColorPick(mut picker) => {
@@ -1349,6 +1359,31 @@ impl App {
                     _ => self.overlay = Overlay::Viewer(viewer),
                 }
             }
+            Action::EditorSearch { .. } => {
+                let Some(Overlay::Viewer(viewer)) = self.under.pop() else { return };
+                match id {
+                    "next" => {
+                        self.editor_search = viewer::SearchParams::from_values(values);
+                        self.editor_search_step(viewer, true);
+                    }
+                    "prev" => {
+                        self.editor_search = viewer::SearchParams::from_values(values);
+                        self.editor_search_step(viewer, false);
+                    }
+                    "all" => {
+                        self.editor_search = viewer::SearchParams::from_values(values);
+                        self.editor_search_all(viewer);
+                    }
+                    _ => self.overlay = Overlay::Viewer(viewer),
+                }
+            }
+            Action::EditorSearchWrap { forward } => {
+                let Some(Overlay::Viewer(mut viewer)) = self.under.pop() else { return };
+                if id == "ok" {
+                    let _ = viewer.search(&self.editor_search, forward, true);
+                }
+                self.overlay = Overlay::Viewer(viewer);
+            }
             Action::Extract(setup) => {
                 let pick = setup.pick.clone();
                 let values = values.clone();
@@ -1544,6 +1579,60 @@ impl App {
             Ok(viewer) => Overlay::Viewer(viewer),
             Err(error) => Overlay::Dialog(Dialog::error(&format!("{}: {error}", path.display()))),
         };
+    }
+
+    fn open_editor_search(&mut self, mut viewer: Viewer) {
+        let (word, selection) = viewer.word_and_selection();
+        self.under.push(Overlay::Viewer(viewer));
+        self.overlay = Overlay::Dialog(viewer::search_dialog(&self.editor_search, word, selection));
+    }
+
+    fn repeat_editor_search(&mut self, viewer: Viewer, forward: bool) {
+        if self.editor_search.text.is_empty() {
+            self.open_editor_search(viewer);
+        } else {
+            self.editor_search_step(viewer, forward);
+        }
+    }
+
+    fn editor_search_step(&mut self, mut viewer: Viewer, forward: bool) {
+        match viewer.search(&self.editor_search, forward, false) {
+            viewer::SearchOutcome::Found => self.overlay = Overlay::Viewer(viewer),
+            viewer::SearchOutcome::WrapAvailable => {
+                self.under.push(Overlay::Viewer(viewer));
+                let lines = if forward {
+                    ["End of the document reached".into(), "Continue from the beginning of the document?".into()]
+                } else {
+                    ["Begin of the document reached".into(), "Continue from the end of the document?".into()]
+                };
+                self.overlay = Overlay::Dialog(Dialog::message("Search", &lines, &[("Yes", "ok"), ("No", "cancel")], false, Action::EditorSearchWrap { forward }));
+            }
+            viewer::SearchOutcome::NotFound => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::warning_ok("Search", "Could not find the string"));
+            }
+            viewer::SearchOutcome::InvalidRegex(err) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::error(&err));
+            }
+        }
+    }
+
+    fn editor_search_all(&mut self, mut viewer: Viewer) {
+        match viewer.search_all(&self.editor_search) {
+            Ok(Some(all)) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::List(Box::new(commands::List::EditorSearch(all.menu, all.matches)));
+            }
+            Ok(None) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::warning_ok("Search", "Could not find the string"));
+            }
+            Err(err) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::error(&err));
+            }
+        }
     }
 
     /// Runs `line` in the shell over the panels (whatever was typed gives way,

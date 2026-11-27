@@ -60,6 +60,41 @@ pub struct Viewer {
     stream_list: Option<Option<crate::srp::streams::StreamList>>,
     /// What the last `a` or `s` chose, for the status line.
     stream_note: Option<String>,
+    /// The search parameters of the active match in this editor.
+    last_search: Option<SearchParams>,
+}
+
+/// Parameters of the editor's F7 search dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchParams {
+    pub text: String,
+    pub case_sensitive: bool,
+    pub whole_words: bool,
+    pub regex: bool,
+}
+
+impl SearchParams {
+    pub fn from_values(values: &crate::dialog::Values) -> Self {
+        Self {
+            text: values.text("text"),
+            case_sensitive: values.checked("case"),
+            whole_words: values.checked("words"),
+            regex: values.checked("regex"),
+        }
+    }
+}
+
+pub enum SearchOutcome {
+    Found,
+    /// Reached the end (forward) or start (backward), and a match exists on the other side.
+    WrapAvailable,
+    NotFound,
+    InvalidRegex(String),
+}
+
+pub struct SearchAll {
+    pub menu: crate::vmenu::VMenu,
+    pub matches: Vec<(usize, usize)>,
 }
 
 pub enum Outcome {
@@ -67,6 +102,12 @@ pub enum Outcome {
     Closed,
     /// Esc or F10 with unsaved changes: Far asks what to do with them.
     AskSave,
+    /// F7 in the editor: open the Far Search modal dialog.
+    Search,
+    /// Shift+F7 in the editor: repeat the last search forward.
+    SearchNext,
+    /// Alt+F7 in the editor: repeat the last search backward.
+    SearchPrev,
 }
 
 impl Viewer {
@@ -137,6 +178,7 @@ impl Viewer {
             stream_key: None,
             stream_list: None,
             stream_note: None,
+            last_search: None,
         }
     }
 
@@ -301,10 +343,16 @@ impl Viewer {
             return Outcome::Open;
         }
         let plain = key.modifiers.is_empty();
+        let shift = key.modifiers == KeyModifiers::SHIFT;
+        let alt = key.modifiers == KeyModifiers::ALT;
         if self.edit {
             return self.edit_key(key);
         }
         match key.code {
+            // F7 search is available in view mode too (only for text files)
+            KeyCode::F(7) if plain && self.editor.is_some() => return Outcome::Search,
+            KeyCode::F(7) if shift && self.editor.is_some() => return Outcome::SearchNext,
+            KeyCode::F(7) if alt && self.editor.is_some() => return Outcome::SearchPrev,
             KeyCode::F(6) if plain && self.editor.is_some() => self.switch_edit(true),
             KeyCode::Esc | KeyCode::F(3) | KeyCode::F(10) | KeyCode::Char('q') if plain => return if self.modified() { Outcome::AskSave } else { Outcome::Closed },
             // the previous and next track of a list, as in somsrp
@@ -352,9 +400,13 @@ impl Viewer {
     /// A key in the editor: Far's, then the editor's own.
     fn edit_key(&mut self, key: KeyEvent) -> Outcome {
         let shift = key.modifiers == KeyModifiers::SHIFT;
+        let alt = key.modifiers == KeyModifiers::ALT;
         let plain = key.modifiers.is_empty();
         match key.code {
             KeyCode::F(2) if plain => self.save(),
+            KeyCode::F(7) if plain => return Outcome::Search,
+            KeyCode::F(7) if shift => return Outcome::SearchNext,
+            KeyCode::F(7) if alt => return Outcome::SearchPrev,
             // Shift+F10: save and quit
             KeyCode::F(10) if shift => {
                 self.save();
@@ -372,6 +424,165 @@ impl Viewer {
             }
         }
         Outcome::Open
+    }
+
+    /// The word at the cursor and any single-line selection, for the Search
+    /// dialog's `Word` and `Selection` buttons.
+    pub fn word_and_selection(&mut self) -> (String, String) {
+        let Some(editor) = &mut self.editor else { return (String::new(), String::new()) };
+        use fresh::primitives::word_navigation::{find_word_end, find_word_start, is_cursor_on_word_char};
+        let ed = editor.session().editor();
+        let (selection_range, cursor_pos) = {
+            let primary = ed.active_cursors().primary();
+            (primary.selection_range(), primary.position)
+        };
+        let selection = if let Some(range) = selection_range {
+            let text = ed.active_state_mut().get_text_range(range.start, range.end);
+            if !text.is_empty() && !text.contains('\n') { text } else { String::new() }
+        } else {
+            String::new()
+        };
+        let word_bounds = {
+            let buffer = &ed.active_state().buffer;
+            is_cursor_on_word_char(buffer, cursor_pos).then(|| (find_word_start(buffer, cursor_pos), find_word_end(buffer, cursor_pos))).filter(|(s, e)| s < e)
+        };
+        let word = word_bounds.map_or_else(String::new, |(s, e)| ed.active_state_mut().get_text_range(s, e));
+        (word, selection)
+    }
+
+    /// Moves the cursor to `pos` and highlights `pos..pos + len` as the active
+    /// search match, along with all visible matches in the viewport.
+    pub fn jump_to_match(&mut self, pos: usize, len: usize, params: &SearchParams) {
+        let Some(editor) = &mut self.editor else { return };
+        let ed = editor.session().editor();
+        let (s_fg, s_bg, c_fg, c_bg, c_mod) = {
+            let theme = ed.theme();
+            (theme.search_match_fg, theme.search_match_bg, theme.search_current_match_fg, theme.search_current_match_bg, theme.search_current_match_modifier)
+        };
+        let win = ed.active_window_mut();
+        win.search_case_sensitive = params.case_sensitive;
+        win.search_whole_word = params.whole_words;
+        win.search_use_regex = params.regex;
+        win.clear_search_highlights();
+        {
+            let primary = win.active_cursors_mut().primary_mut();
+            primary.position = pos;
+            primary.anchor = None;
+        }
+        win.ensure_active_cursor_visible_for_navigation(true);
+        win.update_search_highlights(&params.text, s_fg, s_bg);
+        win.set_current_search_match(pos..pos + len, c_fg, c_bg, c_mod);
+        self.last_search = Some(params.clone());
+    }
+
+    /// Searches forward or backward from the cursor; when `wrap` is false,
+    /// stops at the boundary and reports `WrapAvailable` if a match exists on
+    /// the other side of the cursor.
+    pub fn search(&mut self, params: &SearchParams, forward: bool, wrap: bool) -> SearchOutcome {
+        if params.text.is_empty() {
+            return SearchOutcome::NotFound;
+        }
+        let query = match fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive) {
+            Ok(q) => q,
+            Err(e) => return SearchOutcome::InvalidRegex(e.to_string()),
+        };
+        let Some(editor) = &mut self.editor else { return SearchOutcome::NotFound };
+        let (cursor_pos, buf_len, on_same_match) = {
+            let ed = editor.session().editor();
+            let win = ed.active_window();
+            let pos = win.active_cursors().primary().position;
+            let len = ed.active_state().buffer.len();
+            let same = self.last_search.as_ref().is_some_and(|prev| prev == params)
+                && win.current_search_match_range().is_some_and(|r| !r.is_empty() && r.start == pos);
+            (pos, len, same)
+        };
+
+        let found = {
+            let ed = editor.session().editor();
+            let state = ed.active_state_mut();
+            if forward {
+                let start = if on_same_match {
+                    let step = state.get_text_range(cursor_pos, (cursor_pos + 4).min(buf_len)).chars().next().map_or(1, char::len_utf8);
+                    (cursor_pos + step).min(buf_len)
+                } else {
+                    cursor_pos
+                };
+                let ahead = state.buffer.find_regex_matches(&query, start..buf_len, 1).ok().and_then(|v| v.into_iter().next());
+                if let Some(m) = ahead {
+                    Ok(Some(m))
+                } else {
+                    let wrapped = state.buffer.find_regex_matches(&query, 0..start, 1).ok().and_then(|v| v.into_iter().next());
+                    match wrapped {
+                        Some(m) if wrap => Ok(Some(m)),
+                        Some(_) => Err(SearchOutcome::WrapAvailable),
+                        None => Ok(None),
+                    }
+                }
+            } else {
+                let before = find_last_match(&mut state.buffer, &query, 0, cursor_pos);
+                if let Some(m) = before {
+                    Ok(Some(m))
+                } else {
+                    let wrapped = find_last_match(&mut state.buffer, &query, cursor_pos, buf_len);
+                    match wrapped {
+                        Some(m) if wrap => Ok(Some(m)),
+                        Some(_) => Err(SearchOutcome::WrapAvailable),
+                        None => Ok(None),
+                    }
+                }
+            }
+        };
+
+        match found {
+            Ok(Some((pos, len))) => {
+                self.jump_to_match(pos, len, params);
+                SearchOutcome::Found
+            }
+            Ok(None) => SearchOutcome::NotFound,
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Collects up to 10,000 matches in the file for the Search dialog's `All`
+    /// button (`FindAllMenu`).
+    pub fn search_all(&mut self, params: &SearchParams) -> Result<Option<SearchAll>, String> {
+        if params.text.is_empty() {
+            return Ok(None);
+        }
+        let query = fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive).map_err(|e| e.to_string())?;
+        let Some(editor) = &mut self.editor else { return Ok(None) };
+        let (cursor_pos, found) = {
+            let ed = editor.session().editor();
+            let pos = ed.active_cursors().primary().position;
+            let state = ed.active_state_mut();
+            let mut search = fresh::model::buffer::BufferSearch::new(query, None, true, 10_000, &state.buffer);
+            search.run(&mut state.buffer, None).map_err(|e| e.to_string())?;
+            (pos, search.into_found())
+        };
+        if found.is_empty() {
+            return Ok(None);
+        }
+        let line_w = found.last().map_or(1, |m| m.line.to_string().len());
+        let mut line_count = 0usize;
+        let mut last_line = 0usize;
+        let mut entries = Vec::with_capacity(found.len());
+        let mut matches = Vec::with_capacity(found.len());
+        for m in found {
+            if m.line != last_line {
+                line_count += 1;
+                last_line = m.line;
+            }
+            let preview: String = m.context.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\t' { ' ' } else { c }).take(80).collect();
+            entries.push(crate::vmenu::Entry::new(format!("{:>line_w$} \u{2502} {preview}", m.line)));
+            matches.push((m.byte_offset, m.length));
+        }
+        let mut menu = crate::vmenu::VMenu::with(&crate::lang::trs(&format!("Searching for {}", params.text)), entries);
+        menu.bottom = crate::lang::trs(&format!("Occurrences: {}, lines: {}", matches.len(), line_count));
+        menu.max_height_margin = Some(4);
+        menu.show_ampersand = true;
+        let selected = matches.iter().position(|&(pos, _)| pos >= cursor_pos).unwrap_or(0);
+        menu.select(selected);
+        Ok(Some(SearchAll { menu, matches }))
     }
 
     /// A window of the screen for what Som shows (the quick view's text is
@@ -443,6 +654,119 @@ impl Viewer {
         }
         cursor
     }
+}
+
+/// F7's modal Search dialog for the built-in editor (Far's GetSearchReplaceString).
+pub fn search_dialog(params: &SearchParams, word: String, selection: String) -> crate::dialog::Dialog {
+    use crate::dialog::{self, Action, Button, Dialog, Item};
+    let text: Vec<char> = params.text.chars().collect();
+    let cursor = text.len();
+    let has_text = !params.text.is_empty();
+    let items: Vec<(Item, dialog::Place)> = vec![
+        (Item::Label("&Search for".into()), dialog::at(5, 2)),
+        (Item::Edit { id: "text", label: None, x: 0, text, cursor, unchanged: has_text, enabled: true, history: true, secret: false }, dialog::span(5, 3, 70)),
+        (
+            Item::Buttons(vec![
+                Button { label: "W&ord", id: "~word", default: false, enabled: !word.is_empty(), stay: true },
+                Button { label: "Se&lection", id: "~sel", default: false, enabled: !selection.is_empty(), stay: true },
+            ]),
+            dialog::span(56, 2, 70),
+        ),
+        (Item::Separator(None), dialog::at(-1, 4)),
+        (Item::Check { id: "case", label: "&Case sensitive", checked: params.case_sensitive, enabled: true }, dialog::at(5, 5)),
+        (Item::Check { id: "words", label: "&Whole words", checked: params.whole_words, enabled: true }, dialog::at(5, 6)),
+        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: false, enabled: false }, dialog::at(5, 7)),
+        (Item::Check { id: "regex", label: "R&egular expressions", checked: params.regex, enabled: true }, dialog::at(39, 5)),
+        (Item::Separator(None), dialog::at(-1, 8)),
+        (
+            Item::Buttons(vec![
+                dialog::button("Find next", "next", true),
+                dialog::button("Find pre&vious", "prev", false),
+                dialog::button("&All", "all", false),
+                dialog::button("Cancel", "cancel", false),
+            ]),
+            dialog::at(-1, 9),
+        ),
+    ];
+    let (items, places): (Vec<Item>, Vec<dialog::Place>) = items.into_iter().unzip();
+    let mut dialog = Dialog::placed("Search".into(), (76, 12), items, places, 1, Some(search_hook), Action::EditorSearch { word, selection });
+    for id in ["next", "prev", "all"] {
+        dialog.enable_button(id, has_text);
+    }
+    dialog
+}
+
+fn search_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) {
+    use crate::dialog::{Action, Event};
+    let set_buttons = |dialog: &mut crate::dialog::Dialog, enabled: bool| {
+        for id in ["next", "prev", "all"] {
+            dialog.enable_button(id, enabled);
+        }
+    };
+    match event {
+        Event::Edited("text") => {
+            let empty = dialog.values().text("text").is_empty();
+            set_buttons(dialog, !empty);
+        }
+        Event::Button("~word") => {
+            let word = match dialog.action_mut() {
+                Action::EditorSearch { word, .. } => word.clone(),
+                _ => String::new(),
+            };
+            if !word.is_empty() {
+                dialog.set_text("text", &word, false);
+                set_buttons(dialog, true);
+                dialog.focus_on("text");
+            }
+        }
+        Event::Button("~sel") => {
+            let sel = match dialog.action_mut() {
+                Action::EditorSearch { selection, .. } => selection.clone(),
+                _ => String::new(),
+            };
+            if !sel.is_empty() {
+                dialog.set_text("text", &sel, false);
+                set_buttons(dialog, true);
+                dialog.focus_on("text");
+            }
+        }
+        Event::Closing("next" | "prev" | "all") => {
+            let values = dialog.values();
+            let params = SearchParams::from_values(&values);
+            if let Err(err) = fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive) {
+                dialog.message_over("Error", &[&err.to_string()], &[("OK", "ok")]);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Finds the last match of `query` starting in `from..to`, stepping backward
+/// in chunks so large files do not scan from byte 0.
+fn find_last_match(buffer: &mut fresh::model::buffer::TextBuffer, query: &fresh::model::buffer::SearchQuery, from: usize, to: usize) -> Option<(usize, usize)> {
+    if from >= to {
+        return None;
+    }
+    let chunk = fresh::model::buffer::LOAD_CHUNK_SIZE;
+    if to - from <= chunk * 4 {
+        return buffer.find_regex_matches(query, from..to, usize::MAX).ok()?.into_iter().last();
+    }
+    let overlap = query.overlap.max(4096);
+    let mut end = to;
+    while end > from {
+        let start = end.saturating_sub(chunk).max(from);
+        let search_end = (end + overlap).min(to);
+        if let Ok(matches) = buffer.find_regex_matches(query, start..search_end, usize::MAX)
+            && let Some(found) = matches.into_iter().rfind(|&(pos, _)| pos < end)
+        {
+            return Some(found);
+        }
+        if start == from {
+            break;
+        }
+        end = start;
+    }
+    None
 }
 
 /// A text selected with the mouse goes to the clipboard when the button is let
@@ -632,5 +956,148 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "new");
         drop(viewer);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn cursor_pos(viewer: &mut Viewer) -> usize {
+        viewer.editor.as_mut().unwrap().session().editor().active_cursors().primary().position
+    }
+
+    #[test]
+    fn f7_shift_f7_and_alt_f7_dispatch_search_outcomes_in_editor() {
+        let path = temp_file("keys.txt", b"hello world\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        assert!(matches!(viewer.key(key(KeyCode::F(7))), Outcome::Search));
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::SHIFT)), Outcome::SearchNext));
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT)), Outcome::SearchPrev));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn search_dialog_renders_fars_controls_and_picks_word_and_selection() {
+        let mut dialog = search_dialog(&SearchParams::default(), "alpha".into(), "beta".into());
+        let mut grid = Grid::new(90, 20);
+        dialog.paint(&mut grid);
+        let screen = rows(&mut grid).join("\n");
+        for text in ["Search", "Search for", "Word", "Selection", "Case sensitive", "Whole words", "Fuzzy search", "Regular expressions", "Find next", "Find previous", "All", "Cancel"] {
+            assert!(screen.contains(text), "missing {text:?} in:\n{screen}");
+        }
+        // Empty query disables Find next / Find previous / All, so Enter does not accept.
+        assert!(matches!(dialog.key(key(KeyCode::Enter)), crate::dialog::Outcome::Open));
+        // Alt+O picks Word and enables Find next.
+        assert!(matches!(dialog.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT)), crate::dialog::Outcome::Open));
+        assert_eq!(dialog.values().text("text"), "alpha");
+        // Alt+L picks Selection.
+        assert!(matches!(dialog.key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT)), crate::dialog::Outcome::Open));
+        assert_eq!(dialog.values().text("text"), "beta");
+        // Pressing Enter accepts with "next".
+        match dialog.key(key(KeyCode::Enter)) {
+            crate::dialog::Outcome::Pressed(_, id, values) => {
+                assert_eq!(id, "next");
+                assert_eq!(values.text("text"), "beta");
+            }
+            _ => panic!("expected Pressed(next)"),
+        }
+    }
+
+    #[test]
+    fn search_dialog_keeps_open_on_invalid_regex() {
+        let params = SearchParams { text: "[unclosed".into(), regex: true, ..SearchParams::default() };
+        let mut dialog = search_dialog(&params, String::new(), String::new());
+        let mut grid = Grid::new(90, 20);
+        dialog.paint(&mut grid);
+        assert!(matches!(dialog.key(key(KeyCode::Enter)), crate::dialog::Outcome::Open));
+        dialog.paint(&mut grid);
+        assert!(rows(&mut grid).join("\n").contains("Error"));
+    }
+
+    #[test]
+    fn editor_search_forward_backward_flags_and_wrap() {
+        let path = temp_file("find.txt", b"foo bar fooBAR Foo foo\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let mut grid = Grid::new(80, 12);
+        viewer.tick();
+        viewer.paint(&mut grid);
+
+        // Case-insensitive whole word "foo": matches at 0, 15, 19 (not 8 inside fooBAR)
+        let params = SearchParams { text: "foo".into(), case_sensitive: false, whole_words: true, regex: false };
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 0);
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 15);
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 19);
+        // End of file: asks to wrap, then wraps to 0.
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::WrapAvailable));
+        assert!(matches!(viewer.search(&params, true, true), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 0);
+        // Backward from 0: asks to wrap, then wraps to 19, then steps back to 15.
+        assert!(matches!(viewer.search(&params, false, false), SearchOutcome::WrapAvailable));
+        assert!(matches!(viewer.search(&params, false, true), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 19);
+        assert!(matches!(viewer.search(&params, false, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 15);
+
+        // Case-sensitive + regex: "F[a-z]+" matches only "Foo" at 15.
+        let regex_params = SearchParams { text: "F[a-z]+".into(), case_sensitive: true, whole_words: false, regex: true };
+        assert!(matches!(viewer.search(&regex_params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 15);
+
+        // Missing query returns NotFound.
+        let missing = SearchParams { text: "missing".into(), ..SearchParams::default() };
+        assert!(matches!(viewer.search(&missing, true, false), SearchOutcome::NotFound));
+
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn f3_searches_a_read_only_file() {
+        let path = temp_file("view.txt", b"alpha beta\ngamma alpha\n");
+        let mut viewer = Viewer::open(&path).unwrap();
+        let mut grid = Grid::new(80, 12);
+        viewer.tick();
+        viewer.paint(&mut grid);
+        assert!(matches!(viewer.key(key(KeyCode::F(7))), Outcome::Search), "F7 opens the search in the viewer");
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::SHIFT)), Outcome::SearchNext));
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT)), Outcome::SearchPrev));
+        // a picture or a document (shown by Som) has nothing to search
+        let mut film = Viewer::empty("film.mkv");
+        assert!(matches!(film.key(key(KeyCode::F(7))), Outcome::Open));
+
+        let params = SearchParams { text: "alpha".into(), ..SearchParams::default() };
+        let plain = grid.cell_mut(0, 1).unwrap().clone();
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 0);
+        viewer.paint(&mut grid);
+        // the match is highlighted, and it is still the viewer: nothing to save
+        assert_ne!(grid.cell_mut(0, 1).unwrap().bg, plain.bg, "the first match on the screen");
+        assert_ne!(grid.cell_mut(6, 2).unwrap().bg, plain.bg, "the other match on the screen");
+        assert!(!viewer.modified() && !viewer.edit);
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 17);
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::WrapAvailable));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn editor_search_all_and_word_at_cursor() {
+        let path = temp_file("all.txt", b"first target\nsecond line\nthird target\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let mut grid = Grid::new(80, 12);
+        viewer.tick();
+        viewer.paint(&mut grid);
+        // Move cursor onto "first"
+        let (word, sel) = viewer.word_and_selection();
+        assert_eq!(word, "first");
+        assert_eq!(sel, "");
+
+        let params = SearchParams { text: "target".into(), ..SearchParams::default() };
+        let all = viewer.search_all(&params).unwrap().expect("matches");
+        assert_eq!(all.matches.len(), 2);
+        assert!(all.menu.entries[0].text.contains("1 \u{2502} first target"));
+        assert!(all.menu.entries[1].text.contains("3 \u{2502} third target"));
+        viewer.jump_to_match(all.matches[1].0, all.matches[1].1, &params);
+        assert_eq!(cursor_pos(&mut viewer), all.matches[1].0);
+
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

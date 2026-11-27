@@ -46,6 +46,8 @@ pub enum List {
     Themes(VMenu),
     /// Options > Files highlighting and sort groups: what each row is.
     Highlight(VMenu, Vec<crate::optmenu::HiRow>),
+    /// F7 in the editor: All matching lines (`FindAllMenu`).
+    EditorSearch(VMenu, Vec<(usize, usize)>),
 }
 
 impl List {
@@ -73,7 +75,8 @@ impl List {
             | List::ColorItems(m, _, _)
             | List::Themes(m)
             | List::Highlight(m, _)
-            | List::MaskGroups(m, _, _) => m,
+            | List::MaskGroups(m, _, _)
+            | List::EditorSearch(m, _) => m,
         }
     }
 }
@@ -516,6 +519,18 @@ impl App {
                     self.overlay = Overlay::List(Box::new(List::Hotplug(hotplug_menu(&devices, menu.selected()), devices)));
                 }
                 _ => self.overlay = Overlay::List(Box::new(List::Hotplug(menu, devices))),
+            },
+            List::EditorSearch(mut menu, matches) => match menu.key(key) {
+                Outcome::Chosen(index) => {
+                    if let Some(Overlay::Viewer(mut viewer)) = self.under.pop() {
+                        if let Some(&(pos, len)) = matches.get(index) {
+                            viewer.jump_to_match(pos, len, &self.editor_search);
+                        }
+                        self.overlay = Overlay::Viewer(viewer);
+                    }
+                }
+                Outcome::Closed => {}
+                _ => self.overlay = Overlay::List(Box::new(List::EditorSearch(menu, matches))),
             },
         }
     }

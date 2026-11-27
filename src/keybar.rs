@@ -41,12 +41,25 @@ pub fn labels(set: Set, held: u8, text: bool) -> [&'static str; 12] {
         }
         (Set::Viewer, 0) => {
             labels[2] = msg("Quit", "Выход");
-            // a document or a picture is not text: nothing to edit
+            // a document or a picture is not text: nothing to edit or search
             if text {
                 labels[5] = msg("Edit", "Редакт");
+                labels[6] = msg("Search", "Поиск");
             }
             labels[9] = msg("Quit", "Выход");
             labels[11] = msg("Screen", "Экраны");
+        }
+        // Shift+F7 searches next in the viewer (text files only)
+        (Set::Viewer, 1) => {
+            if text {
+                labels[6] = msg("Next", "Дальше");
+            }
+        }
+        // Alt+F7 searches previous in the viewer (text files only)
+        (Set::Viewer, 3) => {
+            if text {
+                labels[6] = msg("Prev", "Назад");
+            }
         }
         (Set::QuickView, 0) => {
             labels[0] = msg("Help", "Помощь");
@@ -61,11 +74,17 @@ pub fn labels(set: Set, held: u8, text: bool) -> [&'static str; 12] {
         (Set::Editor, 0) => {
             labels[1] = msg("Save", "Сохран");
             labels[5] = msg("View", "Просм");
+            labels[6] = msg("Search", "Поиск");
             labels[9] = msg("Quit", "Выход");
             labels[11] = msg("Screen", "Экраны");
         }
-        // Shift+F10 saves and quits
-        (Set::Editor, 1) => labels[9] = msg("SaveQuit", "СохрВых"),
+        // Shift+F7 searches next, Shift+F10 saves and quits
+        (Set::Editor, 1) => {
+            labels[6] = msg("Next", "Дальше");
+            labels[9] = msg("SaveQuit", "СохрВых");
+        }
+        // Alt+F7 searches previous
+        (Set::Editor, 3) => labels[6] = msg("Prev", "Назад"),
         _ => {}
     }
     labels
@@ -81,12 +100,18 @@ mod tests {
 
     #[test]
     fn the_three_sets_have_their_own_keys() {
-        assert_eq!(shown(&labels(Set::Viewer, 0, true)), vec![3, 6, 10, 12]);
-        assert_eq!(shown(&labels(Set::Viewer, 0, false)), vec![3, 10, 12], "no Edit for a picture or a document");
+        // viewer: text has F3/F6/F7/F10/F12; non-text (picture/document) has no Edit/Search
+        assert_eq!(shown(&labels(Set::Viewer, 0, true)), vec![3, 6, 7, 10, 12]);
+        assert_eq!(shown(&labels(Set::Viewer, 0, false)), vec![3, 10, 12], "no Edit/Search for a picture or a document");
+        assert!(labels(Set::Viewer, SHIFT, true)[6] == crate::help::msg("Next", "Дальше"), "Viewer Shift+F7");
+        assert!(labels(Set::Viewer, SHIFT, false)[6].is_empty(), "no Shift+F7 for non-text viewer");
+        assert!(labels(Set::Viewer, ALT, true)[6] == crate::help::msg("Prev", "Назад"), "Viewer Alt+F7");
         assert_eq!(shown(&labels(Set::QuickView, 0, true)), vec![1, 3, 4, 9, 10, 12]);
         assert_eq!(shown(&labels(Set::QuickView, 0, false)), vec![1, 3, 9, 10, 12]);
-        assert_eq!(shown(&labels(Set::Editor, 0, true)), vec![2, 6, 10, 12]);
+        assert_eq!(shown(&labels(Set::Editor, 0, true)), vec![2, 6, 7, 10, 12]);
+        assert!(labels(Set::Editor, SHIFT, true)[6] == crate::help::msg("Next", "Дальше"), "Editor Shift+F7");
         assert!(labels(Set::Editor, SHIFT, true)[9].starts_with("Save"), "Shift+F10");
+        assert!(labels(Set::Editor, ALT, true)[6] == crate::help::msg("Prev", "Назад"), "Editor Alt+F7");
         assert_eq!(labels(Set::Main, 0, true)[4], crate::help::msg("Copy", "Копир"));
         // the main set is the panels' own
         assert!(shown(&labels(Set::Main, 0, true)).len() >= 10);
