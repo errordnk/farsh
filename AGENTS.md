@@ -423,11 +423,24 @@ over the shell screen.
     `HelpFile`). Topics: Contents, Editor, Viewer, Search, Mouse, Settings,
     Help. The keys written there were probed in the embedded fresh, not
     guessed; a test keeps the two files' topics equal and every link
-    resolvable. The keys FRESH's own UI still gets in the editor (not in
-    the help, as they are not farsh's): Ctrl+N (a new empty document
-    replaces the file on the screen), Ctrl+P (fresh's command palette),
-    Ctrl+E and Ctrl+B (its file explorer), Ctrl+O (its open dialog), F11
-    (its tab bar).
+    resolvable.
+  - The editor and the viewer pass fresh a WHITE list of keys only
+    (`viewer::editing_key`, the user's rule of 2026-11-27: no key of fresh
+    that is not needed, none of a feature farsh does not have): what is
+    typed, the arrows, Home/End with Shift/Ctrl/Ctrl+Shift, Up/Down with
+    Shift and Alt, PgUp/PgDn, Backspace/Delete, Tab/BackTab, Enter, and
+    Ctrl+Z/Y/C/X/V/A/K/S; and Far's clipboard keys Ctrl+Ins, Shift+Ins,
+    Shift+Del are turned into fresh's Ctrl+C/V/X (`viewer::clipboard_key`).
+    Everything else is swallowed, in F4. The viewer (F3) has a shorter
+    list of its own (`viewer::viewing_key`, the user's rule: only the keys
+    a viewer needs): the arrows, Home/End, Up/Down, PgUp/PgDn with their
+    Shift/Ctrl, Enter, Space, and the copy alone (Ctrl+C, Ctrl+Ins); no
+    editing key, no Shift+Ins, no Shift+Del. Everything else is swallowed:
+    fresh's own interface (Ctrl+N a new document, Ctrl+P its palette,
+    Ctrl+E/Ctrl+B its explorer, Ctrl+O its open dialog, F11 its tabs,
+    Ctrl+Tab, Ctrl+` and the like) used to open inside the editor. A new
+    key for fresh is added to the list deliberately, never by letting one
+    through.
   - `far:config` (typed, Enter; `src/farconfig.rs`) is Far 3.0.6446's
     AdvancedConfig cell for cell (checked against Far's console dump): all
     297 settings from `src/farconfig_data.rs`, generated from the real Far's

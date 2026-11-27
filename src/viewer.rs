@@ -558,17 +558,20 @@ impl Viewer {
                     _ => {}
                 }
             }
-            _ => {
+            // the viewer has the keys of a viewer only: nothing is edited here
+            KeyCode::F(_) => {}
+            _ if viewing_key(&key) => {
                 if let Some(editor) = &mut self.editor {
                     // Far's viewer: Enter goes a line down, Space a page
                     let key = match key.code {
-                        KeyCode::Enter => KeyEvent::new(KeyCode::Down, key.modifiers),
+                        KeyCode::Enter if plain => KeyEvent::new(KeyCode::Down, key.modifiers),
                         KeyCode::Char(' ') if plain => KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
-                        _ => key,
+                        _ => clipboard_key(&key).unwrap_or(key),
                     };
                     let _ = editor.event(Event::Key(key), 0, 1);
                 }
             }
+            _ => {}
         }
         Outcome::Open
     }
@@ -603,11 +606,17 @@ impl Viewer {
                 self.switch_edit(false);
             }
             KeyCode::Esc | KeyCode::F(10) if plain => return if self.modified() { Outcome::AskSave } else { Outcome::Closed },
-            _ => {
+            _ if let Some(key) = clipboard_key(&key) => {
                 if let Some(editor) = &mut self.editor {
                     let _ = editor.event(Event::Key(key), 0, 1);
                 }
             }
+            _ if editing_key(&key) => {
+                if let Some(editor) = &mut self.editor {
+                    let _ = editor.event(Event::Key(key), 0, 1);
+                }
+            }
+            _ => {}
         }
         Outcome::Open
     }
@@ -987,7 +996,70 @@ impl Viewer {
 /// found at every byte of the file.
 const MAX_REPLACE: usize = 1_000_000;
 
-/// F7's modal Search dialog for the built-in editor (Far's GetSearchReplaceString).
+/// Far's clipboard keys, as the keys fresh knows them: Ctrl+Ins copies,
+/// Shift+Ins pastes, Shift+Del cuts. `None` for any other key.
+fn clipboard_key(key: &KeyEvent) -> Option<KeyEvent> {
+    let ctrl = |c: char| Some(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    let shift = key.modifiers == KeyModifiers::SHIFT;
+    match key.code {
+        KeyCode::Insert if key.modifiers == KeyModifiers::CONTROL => ctrl('c'),
+        KeyCode::Insert if shift => ctrl('v'),
+        KeyCode::Delete if shift => ctrl('x'),
+        _ => None,
+    }
+}
+
+/// Whether a key is the viewer's and goes to the embedded fresh: what
+/// moves and selects, and what copies (Ctrl+C, Ctrl+Ins). Nothing is put in,
+/// taken out or changed in a viewer: the editing keys stay out, Shift+Ins
+/// and Shift+Del with them (the user's rule of 2026-11-27).
+fn viewing_key(key: &KeyEvent) -> bool {
+    use crossterm::event::KeyModifiers as M;
+    let m = key.modifiers.intersection(M::SHIFT | M::CONTROL | M::ALT);
+    let (plain, shift, ctrl) = (m.is_empty(), m == M::SHIFT, m == M::CONTROL);
+    match key.code {
+        KeyCode::Char(c) if ctrl && c.to_ascii_lowercase() == 'c' => true,
+        KeyCode::Insert if ctrl => true,
+        // Far's viewer: Enter a line down, Space a page down
+        KeyCode::Enter | KeyCode::Char(' ') if plain => true,
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => plain || shift || ctrl || m == M::SHIFT | M::CONTROL,
+        KeyCode::Up | KeyCode::Down => plain || shift,
+        KeyCode::PageUp | KeyCode::PageDown => plain || shift,
+        _ => false,
+    }
+}
+
+/// Whether a key is the text's business and goes to the embedded fresh:
+/// what is typed, and the moving, selecting and editing keys. Everything
+/// else is not farsh's and stays out: fresh's own interface (its command
+/// palette, file explorer, tabs, splits, terminal, open dialog, a new
+/// document), reached by Ctrl+P, Ctrl+E, Ctrl+B, Ctrl+O, Ctrl+N, F11 and
+/// the like, and the keys of farsh itself, which `Viewer::key` took before.
+fn editing_key(key: &KeyEvent) -> bool {
+    use crossterm::event::KeyModifiers as M;
+    let m = key.modifiers.intersection(M::SHIFT | M::CONTROL | M::ALT);
+    let (plain, shift, ctrl) = (m.is_empty(), m == M::SHIFT, m == M::CONTROL);
+    // moving and selecting; Ctrl+Shift+Left, Ctrl+Shift+Home select a word, to the start
+    let moving = plain || shift || ctrl || m == M::SHIFT | M::CONTROL;
+    match key.code {
+        // undo, redo, copy, cut, paste, select all, delete to the end of the line, save
+        KeyCode::Char(c) if ctrl && "zyxcvaks".contains(c.to_ascii_lowercase()) => true,
+        // a typed character (AltGr comes as Ctrl+Alt)
+        KeyCode::Char(_) => m.is_empty() || shift || m == M::CONTROL | M::ALT,
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => moving,
+        // Alt+Up and Alt+Down move the line
+        KeyCode::Up | KeyCode::Down => plain || shift || m == M::ALT,
+        KeyCode::PageUp | KeyCode::PageDown => plain || shift,
+        KeyCode::Backspace | KeyCode::Delete => moving,
+        KeyCode::Tab => plain,
+        // Shift+Tab: an indent less
+        KeyCode::BackTab => plain || shift,
+        KeyCode::Enter => plain,
+        _ => false,
+    }
+}
+
+/// Far's GetSearchReplaceString (Far's GetSearchReplaceString).
 pub fn search_dialog(params: &SearchParams, word: String, selection: String) -> crate::dialog::Dialog {
     use crate::dialog::{self, Action, Button, Dialog, Item};
     let text: Vec<char> = params.text.chars().collect();
@@ -1376,6 +1448,114 @@ mod tests {
         assert!(matches!(viewer.key(key(KeyCode::F(7))), Outcome::Search));
         assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::SHIFT)), Outcome::SearchNext));
         assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT)), Outcome::SearchPrev));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn fresh_s_own_keys_stay_out_of_the_editor() {
+        use crossterm::event::KeyModifiers as M;
+        let outside = [
+            (KeyCode::Char('n'), M::CONTROL),
+            (KeyCode::Char('p'), M::CONTROL),
+            (KeyCode::Char('e'), M::CONTROL),
+            (KeyCode::Char('b'), M::CONTROL),
+            (KeyCode::Char('o'), M::CONTROL),
+            (KeyCode::Char('f'), M::CONTROL),
+            (KeyCode::Char('g'), M::CONTROL),
+            (KeyCode::Char('d'), M::CONTROL),
+            (KeyCode::Char('w'), M::CONTROL),
+            (KeyCode::Char('l'), M::CONTROL),
+            (KeyCode::Char('j'), M::CONTROL),
+            (KeyCode::Char('q'), M::CONTROL),
+            (KeyCode::Char(','), M::CONTROL),
+            (KeyCode::Char('`'), M::CONTROL),
+            (KeyCode::Char('\\'), M::CONTROL),
+            (KeyCode::Char('1'), M::CONTROL),
+            (KeyCode::Char('p'), M::CONTROL | M::SHIFT),
+            (KeyCode::Char('f'), M::CONTROL | M::SHIFT),
+            (KeyCode::Char('t'), M::CONTROL | M::SHIFT),
+            (KeyCode::Char('n'), M::CONTROL | M::SHIFT),
+            (KeyCode::Char('z'), M::CONTROL | M::SHIFT),
+            (KeyCode::Char('x'), M::ALT),
+            (KeyCode::Char('1'), M::ALT),
+            (KeyCode::Left, M::ALT),
+            (KeyCode::Tab, M::CONTROL),
+            (KeyCode::BackTab, M::CONTROL),
+            (KeyCode::Insert, M::NONE),
+            (KeyCode::Insert, M::CONTROL),
+            (KeyCode::Insert, M::SHIFT | M::CONTROL),
+            (KeyCode::Delete, M::SHIFT | M::CONTROL),
+            (KeyCode::Up, M::CONTROL),
+            (KeyCode::Down, M::CONTROL),
+            (KeyCode::PageDown, M::CONTROL),
+            (KeyCode::Enter, M::CONTROL),
+            (KeyCode::Enter, M::SHIFT),
+        ];
+        let inside = [
+            // (the key, the text after it, where the cursor is)
+            (KeyEvent::new(KeyCode::Char('x'), M::NONE), "xalpha beta gamma\ndelta\n", 1),
+            (KeyEvent::new(KeyCode::End, M::SHIFT | M::CONTROL), "alpha beta gamma\ndelta\n", 23),
+            (KeyEvent::new(KeyCode::Right, M::SHIFT | M::CONTROL), "alpha beta gamma\ndelta\n", 5),
+            (KeyEvent::new(KeyCode::Up, M::ALT), "alpha beta gamma\ndelta\n", 0),
+            (KeyEvent::new(KeyCode::Char('z'), M::CONTROL), "alpha beta gamma\ndelta\n", 0),
+            (KeyEvent::new(KeyCode::Char('a'), M::CONTROL), "alpha beta gamma\ndelta\n", 23),
+            (KeyEvent::new(KeyCode::Char('q'), M::CONTROL | M::ALT), "qalpha beta gamma\ndelta\n", 1),
+        ];
+        for (code, modifiers) in outside {
+            let path = temp_file("outside.txt", b"alpha beta gamma\ndelta\n");
+            let mut viewer = Viewer::open_edit(&path).unwrap();
+            viewer.key(KeyEvent::new(code, modifiers));
+            let mut grid = Grid::new(60, 8);
+            viewer.paint(&mut grid);
+            assert_eq!(text(&mut viewer), "alpha beta gamma\ndelta\n", "{code:?} {modifiers:?} changed the text");
+            assert_eq!(cursor_pos(&mut viewer), 0, "{code:?} {modifiers:?} moved the cursor");
+            let screen = rows(&mut grid).join("\n");
+            assert!(!screen.contains(['\u{250c}', '\u{2551}']), "{code:?} {modifiers:?} opened something:\n{screen}");
+            // the same in the viewer
+            let mut viewer = Viewer::open(&path).unwrap();
+            viewer.key(KeyEvent::new(code, modifiers));
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+        for (key, after, pos) in inside {
+            let path = temp_file("inside.txt", b"alpha beta gamma\ndelta\n");
+            let mut viewer = Viewer::open_edit(&path).unwrap();
+            viewer.key(key);
+            assert_eq!(text(&mut viewer), after, "{key:?}");
+            assert_eq!(cursor_pos(&mut viewer), pos, "{key:?}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn far_s_clipboard_keys_copy_paste_and_cut() {
+        use crossterm::event::KeyModifiers as M;
+        let key = |code: KeyCode, m: M| KeyEvent::new(code, m);
+        let path = temp_file("clipboard.txt", b"alpha beta gamma\ndelta\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        // Shift+Del cuts the line, Shift+Ins puts it back
+        viewer.key(key(KeyCode::End, M::SHIFT));
+        viewer.key(key(KeyCode::Delete, M::SHIFT));
+        assert_eq!(text(&mut viewer), "\ndelta\n");
+        viewer.key(key(KeyCode::Home, M::NONE));
+        viewer.key(key(KeyCode::Insert, M::SHIFT));
+        assert_eq!(text(&mut viewer), "alpha beta gamma\ndelta\n");
+        // Ctrl+Ins copies the first word, Shift+Ins pastes it at the end
+        viewer.key(key(KeyCode::Home, M::NONE));
+        viewer.key(key(KeyCode::Right, M::CONTROL | M::SHIFT));
+        viewer.key(key(KeyCode::Insert, M::CONTROL));
+        assert_eq!(text(&mut viewer), "alpha beta gamma\ndelta\n", "a copy changes nothing");
+        viewer.key(key(KeyCode::End, M::CONTROL));
+        viewer.key(key(KeyCode::Insert, M::SHIFT));
+        assert_eq!(text(&mut viewer), "alpha beta gamma\ndelta\nalpha");
+        // in the viewer only the copy is a key: the paste and the cut are not passed
+        assert!(viewing_key(&key(KeyCode::Insert, M::CONTROL)));
+        assert!(viewing_key(&key(KeyCode::Char('C'), M::CONTROL)));
+        for (code, modifiers) in [(KeyCode::Insert, M::SHIFT), (KeyCode::Delete, M::SHIFT), (KeyCode::Char('v'), M::CONTROL), (KeyCode::Backspace, M::NONE), (KeyCode::Delete, M::NONE), (KeyCode::Tab, M::NONE), (KeyCode::Char('x'), M::NONE)] {
+            assert!(!viewing_key(&key(code, modifiers)), "{code:?} {modifiers:?} is not a viewer's key");
+        }
+        for (code, modifiers) in [(KeyCode::Down, M::NONE), (KeyCode::Right, M::SHIFT), (KeyCode::End, M::CONTROL), (KeyCode::PageUp, M::NONE), (KeyCode::Left, M::SHIFT | M::CONTROL)] {
+            assert!(viewing_key(&key(code, modifiers)), "{code:?} {modifiers:?} is a viewer's key");
+        }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

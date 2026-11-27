@@ -28,11 +28,11 @@ $ #The editor (F4)#
  ^<wrap>undo the last change
  #Ctrl+Y#
  ^<wrap>redo it
- #Ctrl+C#
+ #Ctrl+C#, #Ctrl+Ins#
  ^<wrap>copy the selection to the clipboard
- #Ctrl+X#
+ #Ctrl+X#, #Shift+Del#
  ^<wrap>cut it
- #Ctrl+V#
+ #Ctrl+V#, #Shift+Ins#
  ^<wrap>paste from the clipboard
 
  #Moving and selecting#
@@ -84,6 +84,8 @@ $ #The viewer (F3)#
  ^<wrap>the start and the end of the file
  #F7#, #Shift+F7#, #Alt+F7#
  ^<wrap>search, the next match, the previous match, as in the editor
+ #Ctrl+C#, #Ctrl+Ins#
+ ^<wrap>copy the selection to the clipboard
  #F6#
  ^<wrap>the same file in the editor
  #F1#
@@ -92,6 +94,7 @@ $ #The viewer (F3)#
  ^<wrap>the list of the screens
  #Esc#, #F3#, #F10#, #Q#
  ^<wrap>close
+ Nothing is changed in the viewer: the editing keys of the editor do not act here.
  Long lines are wrapped in the viewer, and line numbers are shown, as the viewer's settings say.
  A picture, a video, an audio file or a document is shown by Som in the same place. It has no text to move through: #Up# and #Down# (in a document #Enter# and #Space# too) scroll it, #Home# and #End# go to its start and end; in a video #A# and #S# with a number choose the audio and the subtitle stream, #N# and #P# the next and the previous track of a list.
 

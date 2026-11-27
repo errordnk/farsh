@@ -514,6 +514,13 @@ mod tests {
         programs.extend(windows_powershell_or_skip());
         for program in programs {
             let mut shell = Shell::spawn_program(&program, 100, 30).unwrap();
+            // the prompt, not the shell's silence: pwsh shows it anywhere from
+            // half a second on, and text typed before it is echoed after it
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while shell.cursor_line().0.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(60));
+                shell.pump();
+            }
             settle(&mut shell);
             assert!(shell.command_line_is_empty(), "{program}: bare prompt: {:?}", shell.cursor_line());
             shell.write(b"echo hi there", false);
