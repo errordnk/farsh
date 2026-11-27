@@ -28,6 +28,15 @@ pub enum Action {
     EditorClose,
     /// F7 in the editor: what to search for (with the word and selection at the cursor).
     EditorSearch { word: String, selection: String },
+    /// Ctrl+F7 in the editor: what to search for (with the word and
+    /// selection at the cursor), to replace.
+    EditorReplace { word: String, selection: String },
+    /// Far's question over a match a replace found: Replace, Replace all,
+    /// Skip or Cancel.
+    EditorReplaceAsk,
+    /// A replace reached the end: continue from the beginning? (`skip`: the
+    /// match under the cursor is stepped over, not asked about.)
+    EditorReplaceWrap { skip: bool },
     /// Search in the editor reached the end or beginning: continue from the other side?
     EditorSearchWrap { forward: bool },
     Copy(Vec<PathBuf>),

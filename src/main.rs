@@ -325,6 +325,8 @@ struct App {
     screens: Vec<Viewer>,
     /// Last F7 search parameters in the built-in editor.
     editor_search: viewer::SearchParams,
+    /// What the editor's Ctrl+F7 replaces with.
+    editor_replace: String,
 }
 
 /// A file being edited in the shell (F4), started at the shell's prompt
@@ -380,6 +382,7 @@ impl App {
             hl_section: 0,
             screens: Vec::new(),
             editor_search: viewer::SearchParams::default(),
+            editor_replace: String::new(),
         })
     }
 
@@ -697,6 +700,7 @@ impl App {
                 viewer::Outcome::Search => self.open_editor_search(viewer),
                 viewer::Outcome::SearchNext => self.repeat_editor_search(viewer, true),
                 viewer::Outcome::SearchPrev => self.repeat_editor_search(viewer, false),
+                viewer::Outcome::Replace => self.open_editor_replace(viewer),
             },
             Overlay::List(list) => self.list_key(*list, key),
             Overlay::ColorPick(mut picker) => {
@@ -1377,6 +1381,39 @@ impl App {
                     _ => self.overlay = Overlay::Viewer(viewer),
                 }
             }
+            Action::EditorReplace { .. } => {
+                let Some(Overlay::Viewer(viewer)) = self.under.pop() else { return };
+                self.editor_search = viewer::SearchParams::from_values(values);
+                self.editor_replace = values.text("repl");
+                match id {
+                    // the match under the cursor is asked about first
+                    "replace" => self.editor_replace_step(viewer, false),
+                    "replace_all" => self.editor_replace_all(viewer),
+                    "all" => self.editor_search_all(viewer),
+                    _ => self.overlay = Overlay::Viewer(viewer),
+                }
+            }
+            Action::EditorReplaceAsk => {
+                let Some(Overlay::Viewer(mut viewer)) = self.under.pop() else { return };
+                match id {
+                    "replace" => {
+                        viewer.replace_match(&self.editor_search, &self.editor_replace);
+                        self.editor_replace_step(viewer, false);
+                    }
+                    "replace_all" => self.editor_replace_all(viewer),
+                    "skip" => self.editor_replace_step(viewer, true),
+                    _ => self.overlay = Overlay::Viewer(viewer),
+                }
+            }
+            Action::EditorReplaceWrap { skip } => {
+                let Some(Overlay::Viewer(mut viewer)) = self.under.pop() else { return };
+                if id == "ok" {
+                    let _ = viewer.search_ex(&self.editor_search, true, true, skip);
+                    self.editor_replace_ask(viewer);
+                } else {
+                    self.overlay = Overlay::Viewer(viewer);
+                }
+            }
             Action::EditorSearchWrap { forward } => {
                 let Some(Overlay::Viewer(mut viewer)) = self.under.pop() else { return };
                 if id == "ok" {
@@ -1615,6 +1652,60 @@ impl App {
                 self.under.push(Overlay::Viewer(viewer));
                 self.overlay = Overlay::Dialog(Dialog::error(&err));
             }
+        }
+    }
+
+    /// Ctrl+F7: the Search dialog with `Replace with`.
+    fn open_editor_replace(&mut self, mut viewer: Viewer) {
+        let (word, selection) = viewer.word_and_selection();
+        self.under.push(Overlay::Viewer(viewer));
+        self.overlay = Overlay::Dialog(viewer::replace_dialog(&self.editor_search, &self.editor_replace, word, selection));
+    }
+
+    /// Replace: the next match forward (`skip`: not the one under the
+    /// cursor), and Far's question over it.
+    fn editor_replace_step(&mut self, mut viewer: Viewer, skip: bool) {
+        match viewer.search_ex(&self.editor_search, true, false, skip) {
+            viewer::SearchOutcome::Found => self.editor_replace_ask(viewer),
+            viewer::SearchOutcome::WrapAvailable => {
+                self.under.push(Overlay::Viewer(viewer));
+                let lines = ["End of the document reached".into(), "Continue from the beginning of the document?".into()];
+                self.overlay = Overlay::Dialog(Dialog::message("Search", &lines, &[("Yes", "ok"), ("No", "cancel")], false, Action::EditorReplaceWrap { skip }));
+            }
+            viewer::SearchOutcome::NotFound => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::warning_ok("Search", "Could not find the string"));
+            }
+            viewer::SearchOutcome::InvalidRegex(err) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::error(&err));
+            }
+        }
+    }
+
+    /// Far's message over the match found: what was found, what goes in its
+    /// place, Replace, Replace all, Skip, Cancel.
+    fn editor_replace_ask(&mut self, mut viewer: Viewer) {
+        let Some((found, with)) = viewer.match_and_replacement(&self.editor_search, &self.editor_replace) else {
+            self.overlay = Overlay::Viewer(viewer);
+            return;
+        };
+        let plain = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect::<String>();
+        let with = if with.is_empty() { "\"\"".to_string() } else { plain(&with) };
+        let lines = ["Replace:".into(), plain(&found), "with:".into(), with];
+        self.under.push(Overlay::Viewer(viewer));
+        let buttons = [("Replace", "replace"), ("Replace all", "replace_all"), ("Skip", "skip"), ("Cancel", "cancel")];
+        self.overlay = Overlay::Dialog(Dialog::message("Replace", &lines, &buttons, false, Action::EditorReplaceAsk));
+    }
+
+    /// Replace all: from the cursor to the end of the file, as in Far.
+    fn editor_replace_all(&mut self, mut viewer: Viewer) {
+        match viewer.replace_rest(&self.editor_search, &self.editor_replace) {
+            Some(0) => {
+                self.under.push(Overlay::Viewer(viewer));
+                self.overlay = Overlay::Dialog(Dialog::warning_ok("Search", "Could not find the string"));
+            }
+            _ => self.overlay = Overlay::Viewer(viewer),
         }
     }
 

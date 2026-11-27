@@ -206,6 +206,7 @@ knowing in case you have forgotten.
 | `Ctrl+E` `Ctrl+X` | shell history back / forward (the arrows move the panel cursor) |
 | `F3` `F4` `Ctrl+Q` | view, edit, quick view in the other panel |
 | `F7` `Shift+F7` `Alt+F7` | in the viewer and the editor (text files): search, next, previous |
+| `Ctrl+F7` | in the editor: replace |
 | `F5` `F6` `F7` `F8` | over the panels: copy, move, make folder, delete |
 | `Alt+F7` | over the panels: find file |
 | `F9` | the menu: Left, Files, Commands, Options (Themes is there), Right |
@@ -226,6 +227,16 @@ every line with a match, and choosing one goes to it. The matches are
 highlighted in the text. The last search is kept while farsh runs and is
 shared by the viewer and the editor. A picture, a video or a document that Som
 shows has nothing to search: `F7` does nothing there.
+
+`Ctrl+F7` in the editor (`F4`) is Far's replace: the same dialog with
+`Replace with` over the check boxes, and `Replace`, `Replace all`, `All` and
+`Cancel` below. `Replace` goes to the next match, the one under the cursor
+first, and asks about each one, showing what was found and what goes in its
+place: `Replace`, `Replace all`, `Skip` or `Cancel`. `Replace all` changes
+every match from the cursor to the end of the file, as in Far. With
+`Regular expressions` on, the replacement takes `$1`, `${name}`, `\n` and
+`\t`; without it every character stands for itself. A replace is one step of
+the editor's undo. The viewer (`F3`) has no replace.
 
 ## License
 

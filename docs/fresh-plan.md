@@ -333,8 +333,15 @@ F3; в F4 — решение ниже.
   F4 текстового файла; Shift+F7 — следующее совпадение, Alt+F7 — предыдущее,
   в конце (начале) файла Far спрашивает, продолжать ли с другого края.
   Совпадения подсвечивает fresh (`SearchQuery`, подсветка окна), параметры
-  хранятся в `App::editor_search` и общие для F3 и F4. Осталось: замена
-  (Ctrl+F7), keymap far.json, Goto, кодировка F8, остальные
+  хранятся в `App::editor_search` и общие для F3 и F4.
+- Шаг 5, третья часть СДЕЛАНА (2026-11-27): замена Ctrl+F7 в редакторе
+  (`viewer::replace_dialog`: Search for, Replace with, флажки поиска, серые
+  Fuzzy search и Select found; Replace, Replace all, All, Cancel). Replace
+  ищет вперёд от курсора — первым совпадение под ним — и про каждое
+  спрашивает (Replace, Replace all, Skip, Cancel); Replace all — от курсора до
+  конца файла. Правки идут через `apply_events_as_bulk_edit` fresh (один шаг
+  отмены), текст замены — `App::editor_replace`.
+  Осталось: keymap far.json, Goto, кодировка F8, остальные
   настройки Far, строка статуса с позицией, Shift+F4 новый файл.
 
 ### Порядок (уточнён 2026-11-07)

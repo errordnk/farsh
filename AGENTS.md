@@ -63,7 +63,15 @@ over the shell screen.
   file asks to continue from the other side (the user's request of
   2026-11-27). A picture or a document Som shows has no F7. The search itself
   is fresh's (`SearchQuery`, the window's highlights); the parameters are
-  `App::editor_search`, kept from F3 to F4 and back. The paragraph
+  `App::editor_search`, kept from F3 to F4 and back. Ctrl+F7 in the editor
+  (only F4, as in Far) is the replace (`viewer::replace_dialog`: the Search
+  dialog with Replace with; Replace, Replace all, All, Cancel; Far's
+  `DoSearchReplace`, 2026-11-27): Replace finds forward from the cursor, the
+  match under the cursor first (`search_ex` with `skip_match` false), and
+  asks over each one (`EditorReplaceAsk`: Replace, Replace all, Skip,
+  Cancel); Replace all is from the cursor to the end of the file. The edits
+  go through fresh's `apply_events_as_bulk_edit` (one step of undo); the
+  replacement text is in `App::editor_replace`. The paragraph
   below is the EXTERNAL editor (`Editor.UseExternalEditor`, Alt+F4): it runs
   in the shell as a typed command (`src/editor.rs`). When
   the shell shows its next prompt (`Shell::prompts`, counted from the OSC 7

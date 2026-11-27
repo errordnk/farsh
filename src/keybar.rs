@@ -85,6 +85,8 @@ pub fn labels(set: Set, held: u8, text: bool) -> [&'static str; 12] {
         }
         // Alt+F7 searches previous
         (Set::Editor, 3) => labels[6] = msg("Prev", "Назад"),
+        // Ctrl+F7 replaces
+        (Set::Editor, 2) => labels[6] = msg("Repl", "Замена"),
         _ => {}
     }
     labels
@@ -112,6 +114,8 @@ mod tests {
         assert!(labels(Set::Editor, SHIFT, true)[6] == crate::help::msg("Next", "Дальше"), "Editor Shift+F7");
         assert!(labels(Set::Editor, SHIFT, true)[9].starts_with("Save"), "Shift+F10");
         assert!(labels(Set::Editor, ALT, true)[6] == crate::help::msg("Prev", "Назад"), "Editor Alt+F7");
+        assert!(labels(Set::Editor, CTRL, true)[6] == crate::help::msg("Repl", "Замена"), "Editor Ctrl+F7");
+        assert!(labels(Set::Viewer, CTRL, true)[6].is_empty(), "no Ctrl+F7 in the viewer");
         assert_eq!(labels(Set::Main, 0, true)[4], crate::help::msg("Copy", "Копир"));
         // the main set is the panels' own
         assert!(shown(&labels(Set::Main, 0, true)).len() >= 10);

@@ -108,6 +108,9 @@ pub enum Outcome {
     SearchNext,
     /// Alt+F7 in the editor: repeat the last search backward.
     SearchPrev,
+    /// Ctrl+F7 in the editor: open Far's Replace (the Search dialog with
+    /// `Replace with`).
+    Replace,
 }
 
 impl Viewer {
@@ -407,6 +410,7 @@ impl Viewer {
             KeyCode::F(7) if plain => return Outcome::Search,
             KeyCode::F(7) if shift => return Outcome::SearchNext,
             KeyCode::F(7) if alt => return Outcome::SearchPrev,
+            KeyCode::F(7) if key.modifiers == KeyModifiers::CONTROL => return Outcome::Replace,
             // Shift+F10: save and quit
             KeyCode::F(10) if shift => {
                 self.save();
@@ -479,6 +483,13 @@ impl Viewer {
     /// stops at the boundary and reports `WrapAvailable` if a match exists on
     /// the other side of the cursor.
     pub fn search(&mut self, params: &SearchParams, forward: bool, wrap: bool) -> SearchOutcome {
+        self.search_ex(params, forward, wrap, true)
+    }
+
+    /// [`Self::search`]; with `skip_match` false a match that starts at the
+    /// cursor is found again instead of stepped over (a replace begins with
+    /// the match under the cursor, Far's CalculateSearchStartPosition).
+    pub fn search_ex(&mut self, params: &SearchParams, forward: bool, wrap: bool, skip_match: bool) -> SearchOutcome {
         if params.text.is_empty() {
             return SearchOutcome::NotFound;
         }
@@ -492,7 +503,7 @@ impl Viewer {
             let win = ed.active_window();
             let pos = win.active_cursors().primary().position;
             let len = ed.active_state().buffer.len();
-            let same = self.last_search.as_ref().is_some_and(|prev| prev == params)
+            let same = skip_match && self.last_search.as_ref().is_some_and(|prev| prev == params)
                 && win.current_search_match_range().is_some_and(|r| !r.is_empty() && r.start == pos);
             (pos, len, same)
         };
@@ -585,6 +596,130 @@ impl Viewer {
         Ok(Some(SearchAll { menu, matches }))
     }
 
+    /// The active search match when it starts at the cursor and is still a
+    /// match of `params`: the one a replace asks about first.
+    fn match_under_cursor(&mut self, params: &SearchParams) -> Option<(fresh::model::buffer::SearchQuery, usize, usize)> {
+        let query = Self::query(params)?;
+        if self.last_search.as_ref() != Some(params) {
+            return None;
+        }
+        let editor = self.editor.as_mut()?;
+        let ed = editor.session().editor();
+        let pos = ed.active_window().active_cursors().primary().position;
+        let range = ed.active_window().current_search_match_range()?;
+        if range.is_empty() || range.start != pos {
+            return None;
+        }
+        let (found_pos, found_len) = ed.active_state_mut().buffer.find_regex_matches(&query, pos..usize::MAX, 1).ok()?.into_iter().next()?;
+        (found_pos == pos && found_len == range.len()).then_some((query, pos, found_len))
+    }
+
+    /// `None` for an empty text or a regular expression that does not compile.
+    fn query(params: &SearchParams) -> Option<fresh::model::buffer::SearchQuery> {
+        if params.text.is_empty() {
+            return None;
+        }
+        fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive).ok()
+    }
+
+    /// Far's question before a replace: the match under the cursor and what
+    /// `replace` puts in its place (a regular expression's `$1`, `${name}`
+    /// and `\n` expanded).
+    pub fn match_and_replacement(&mut self, params: &SearchParams, replace: &str) -> Option<(String, String)> {
+        let (query, pos, len) = self.match_under_cursor(params)?;
+        let edits = self.replacements(params, &query, &[(pos, len)], replace);
+        let with = edits[0].2.clone();
+        let found = self.editor.as_mut()?.session().editor().active_state_mut().get_text_range(pos, pos + len);
+        Some((found, with.clone()))
+    }
+
+    /// What `replace` makes of each of the `matches` (`pos`, `len`).
+    fn replacements(&mut self, params: &SearchParams, query: &fresh::model::buffer::SearchQuery, matches: &[(usize, usize)], replace: &str) -> Vec<(usize, usize, String)> {
+        let Some(editor) = &mut self.editor else { return Vec::new() };
+        let state = editor.session().editor().active_state_mut();
+        matches
+            .iter()
+            .map(|&(pos, len)| {
+                let text = if replace.is_empty() {
+                    String::new()
+                } else if params.regex {
+                    state.buffer.expand_replacement(&query.regex, pos, len, replace).unwrap_or_else(|_| replace.to_string())
+                } else {
+                    replace.to_string()
+                };
+                (pos, len, text)
+            })
+            .collect()
+    }
+
+    /// Replaces the match under the cursor, leaving the cursor after what was
+    /// put in its place (the next one is searched from there).
+    pub fn replace_match(&mut self, params: &SearchParams, replace: &str) -> bool {
+        let Some((query, pos, len)) = self.match_under_cursor(params) else { return false };
+        let edits = self.replacements(params, &query, &[(pos, len)], replace);
+        let end = pos + edits[0].2.len();
+        self.substitute(&edits, &format!("Replace '{}'", params.text));
+        self.cursor_at(end);
+        true
+    }
+
+    /// Replace all: every match from the cursor to the end of the file (as
+    /// in Far, what is before the cursor is left alone) as one step of the
+    /// editor's undo; how many were replaced. `None` for a regular
+    /// expression that does not compile.
+    pub fn replace_rest(&mut self, params: &SearchParams, replace: &str) -> Option<usize> {
+        let query = Self::query(params)?;
+        let editor = self.editor.as_mut()?;
+        let (cursor, matches) = {
+            let ed = editor.session().editor();
+            let pos = ed.active_window().active_cursors().primary().position;
+            let state = ed.active_state_mut();
+            (pos, state.buffer.find_regex_matches(&query, pos..state.buffer.len(), MAX_REPLACE).ok()?)
+        };
+        let edits = self.replacements(params, &query, &matches, replace);
+        let count = edits.len();
+        let end = edits.last().map_or(cursor, |(pos, _, text)| pos + text.len());
+        if count > 0 {
+            self.substitute(&edits, &format!("Replace all '{}'", params.text));
+            self.cursor_at(end);
+        }
+        Some(count)
+    }
+
+    /// Puts each edit's text in place of its range, all in one step of the
+    /// editor's undo (Far's undo block of a replace).
+    fn substitute(&mut self, edits: &[(usize, usize, String)], description: &str) {
+        use fresh::model::event::Event;
+        let Some(editor) = &mut self.editor else { return };
+        let ed = editor.session().editor();
+        let cursor_id = ed.active_cursors().primary_id();
+        let mut events = Vec::with_capacity(edits.len() * 2);
+        for (pos, len, text) in edits {
+            let deleted_text = ed.active_state_mut().get_text_range(*pos, *pos + *len);
+            events.push(Event::Delete { range: *pos..*pos + *len, deleted_text, cursor_id });
+            events.push(Event::Insert { position: *pos, text: text.clone(), cursor_id });
+        }
+        if let Some(applied) = ed.apply_events_as_bulk_edit(events, description.to_string()) {
+            ed.active_event_log_mut().append(applied);
+        }
+        // the match that was asked about is gone; the next search highlights afresh
+        ed.active_window_mut().clear_search_highlights();
+        self.last_search = None;
+    }
+
+    /// The cursor (its selection dropped) at `pos`, in sight.
+    fn cursor_at(&mut self, pos: usize) {
+        let Some(editor) = &mut self.editor else { return };
+        let ed = editor.session().editor();
+        let win = ed.active_window_mut();
+        {
+            let primary = win.active_cursors_mut().primary_mut();
+            primary.position = pos;
+            primary.anchor = None;
+        }
+        win.ensure_active_cursor_visible_for_navigation(true);
+    }
+
     /// A window of the screen for what Som shows (the quick view's text is
     /// fresh itself, drawn by `qview`), no bars.
     pub fn paint_area(&mut self, grid: &mut Grid, x: u16, y: u16, width: u16, height: u16, bg: Color) {
@@ -656,6 +791,10 @@ impl Viewer {
     }
 }
 
+/// Replace all stops here: a match of the empty string would otherwise be
+/// found at every byte of the file.
+const MAX_REPLACE: usize = 1_000_000;
+
 /// F7's modal Search dialog for the built-in editor (Far's GetSearchReplaceString).
 pub fn search_dialog(params: &SearchParams, word: String, selection: String) -> crate::dialog::Dialog {
     use crate::dialog::{self, Action, Button, Dialog, Item};
@@ -697,9 +836,69 @@ pub fn search_dialog(params: &SearchParams, word: String, selection: String) -> 
 }
 
 fn search_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) {
+    search_dialog_hook(dialog, event, &["next", "prev", "all"]);
+}
+
+/// Ctrl+F7's modal Replace dialog for the editor: the Search dialog with
+/// Far's `Replace with` over the check boxes, and Replace, Replace all, All
+/// in place of Find next, Find previous.
+pub fn replace_dialog(params: &SearchParams, replace: &str, word: String, selection: String) -> crate::dialog::Dialog {
+    use crate::dialog::{self, Action, Button, Dialog, Item};
+    let text: Vec<char> = params.text.chars().collect();
+    let with: Vec<char> = replace.chars().collect();
+    let (text_cursor, with_cursor) = (text.len(), with.len());
+    let has_text = !params.text.is_empty();
+    let items: Vec<(Item, dialog::Place)> = vec![
+        (Item::Label("&Search for".into()), dialog::at(5, 2)),
+        (Item::Edit { id: "text", label: None, x: 0, text, cursor: text_cursor, unchanged: has_text, enabled: true, history: true, secret: false }, dialog::span(5, 3, 70)),
+        (
+            Item::Buttons(vec![
+                Button { label: "W&ord", id: "~word", default: false, enabled: !word.is_empty(), stay: true },
+                Button { label: "Se&lection", id: "~sel", default: false, enabled: !selection.is_empty(), stay: true },
+            ]),
+            dialog::span(56, 2, 70),
+        ),
+        (Item::Label("Re&place with".into()), dialog::at(5, 4)),
+        (Item::Edit { id: "repl", label: None, x: 0, text: with, cursor: with_cursor, unchanged: false, enabled: true, history: true, secret: false }, dialog::span(5, 5, 70)),
+        (Item::Separator(None), dialog::at(-1, 6)),
+        (Item::Check { id: "case", label: "&Case sensitive", checked: params.case_sensitive, enabled: true }, dialog::at(5, 7)),
+        (Item::Check { id: "words", label: "&Whole words", checked: params.whole_words, enabled: true }, dialog::at(5, 8)),
+        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: false, enabled: false }, dialog::at(5, 9)),
+        (Item::Check { id: "regex", label: "R&egular expressions", checked: params.regex, enabled: true }, dialog::at(39, 7)),
+        (Item::Check { id: "select_found", label: "Sele&ct found", checked: false, enabled: false }, dialog::at(39, 8)),
+        (Item::Separator(None), dialog::at(-1, 10)),
+        (
+            Item::Buttons(vec![
+                dialog::button("&Replace", "replace", true),
+                dialog::button("Replace a&ll", "replace_all", false),
+                dialog::button("&All", "all", false),
+                dialog::button("Cancel", "cancel", false),
+            ]),
+            dialog::at(-1, 11),
+        ),
+    ];
+    let (items, places): (Vec<Item>, Vec<dialog::Place>) = items.into_iter().unzip();
+    let mut dialog = Dialog::placed("Search".into(), (76, 14), items, places, 1, Some(replace_hook), Action::EditorReplace { word, selection });
+    for id in REPLACE_BUTTONS {
+        dialog.enable_button(id, has_text);
+    }
+    dialog
+}
+
+/// The buttons of the Replace dialog that need something to search for.
+const REPLACE_BUTTONS: [&str; 3] = ["replace", "replace_all", "all"];
+
+fn replace_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) {
+    search_dialog_hook(dialog, event, &REPLACE_BUTTONS);
+}
+
+/// The hook of the Search and the Replace dialog: the buttons that need a
+/// text (`buttons`), Word and Selection, and a regular expression that does
+/// not compile keeps the dialog open.
+fn search_dialog_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event, buttons: &'static [&'static str]) {
     use crate::dialog::{Action, Event};
     let set_buttons = |dialog: &mut crate::dialog::Dialog, enabled: bool| {
-        for id in ["next", "prev", "all"] {
+        for id in buttons {
             dialog.enable_button(id, enabled);
         }
     };
@@ -710,7 +909,7 @@ fn search_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) 
         }
         Event::Button("~word") => {
             let word = match dialog.action_mut() {
-                Action::EditorSearch { word, .. } => word.clone(),
+                Action::EditorSearch { word, .. } | Action::EditorReplace { word, .. } => word.clone(),
                 _ => String::new(),
             };
             if !word.is_empty() {
@@ -721,7 +920,7 @@ fn search_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) 
         }
         Event::Button("~sel") => {
             let sel = match dialog.action_mut() {
-                Action::EditorSearch { selection, .. } => selection.clone(),
+                Action::EditorSearch { selection, .. } | Action::EditorReplace { selection, .. } => selection.clone(),
                 _ => String::new(),
             };
             if !sel.is_empty() {
@@ -730,7 +929,7 @@ fn search_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::Event) 
                 dialog.focus_on("text");
             }
         }
-        Event::Closing("next" | "prev" | "all") => {
+        Event::Closing(id) if buttons.contains(&id) => {
             let values = dialog.values();
             let params = SearchParams::from_values(&values);
             if let Err(err) = fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive) {
@@ -1008,6 +1207,125 @@ mod tests {
         assert!(matches!(dialog.key(key(KeyCode::Enter)), crate::dialog::Outcome::Open));
         dialog.paint(&mut grid);
         assert!(rows(&mut grid).join("\n").contains("Error"));
+    }
+
+    /// The whole text of the editor in `viewer`.
+    fn text(viewer: &mut Viewer) -> String {
+        let ed = viewer.editor.as_mut().unwrap().session().editor();
+        let len = ed.active_state().buffer.len();
+        ed.active_state_mut().get_text_range(0, len)
+    }
+
+
+    #[test]
+    fn ctrl_f7_is_replace_in_the_editor_and_nothing_in_the_viewer() {
+        let path = temp_file("ctrl-f7.txt", b"hello world\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::CONTROL)), Outcome::Replace));
+        let mut viewer = Viewer::open(&path).unwrap();
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(7), KeyModifiers::CONTROL)), Outcome::Open));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn replace_dialog_renders_fars_controls_and_accepts_with_replace() {
+        let params = SearchParams { text: "old".into(), ..SearchParams::default() };
+        let mut dialog = replace_dialog(&params, "new", String::new(), String::new());
+        let mut grid = Grid::new(90, 20);
+        dialog.paint(&mut grid);
+        let screen = rows(&mut grid).join("\n");
+        for part in ["Replace with", "Replace all", "Select found", "Cancel"] {
+            assert!(screen.contains(part), "missing {part:?} in:\n{screen}");
+        }
+        assert_eq!(dialog.values().text("repl"), "new");
+        match dialog.key(key(KeyCode::Enter)) {
+            crate::dialog::Outcome::Pressed(action, id, values) => {
+                assert_eq!(id, "replace");
+                assert!(matches!(action, crate::dialog::Action::EditorReplace { .. }));
+                assert_eq!(values.text("repl"), "new");
+            }
+            _ => panic!("expected Pressed(replace)"),
+        }
+        // nothing to search for: Replace stays disabled
+        let mut dialog = replace_dialog(&SearchParams::default(), "", String::new(), String::new());
+        assert!(matches!(dialog.key(key(KeyCode::Enter)), crate::dialog::Outcome::Open));
+    }
+
+    #[test]
+    fn replace_asks_about_the_match_under_cursor_then_the_next_ones() {
+        let path = temp_file("replace.txt", b"foo bar foo\nfoo\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let params = SearchParams { text: "foo".into(), ..SearchParams::default() };
+        // from the top of the file: the first match
+        assert!(matches!(viewer.search_ex(&params, true, false, false), SearchOutcome::Found));
+        assert_eq!(viewer.match_and_replacement(&params, "XX"), Some(("foo".into(), "XX".into())));
+        assert!(viewer.replace_match(&params, "XX"));
+        assert_eq!(text(&mut viewer), "XX bar foo\nfoo\n");
+        assert!(viewer.modified());
+        assert_eq!(cursor_pos(&mut viewer), 2, "the cursor is after what replaced the match");
+        // the match asked about is gone: nothing is under the cursor any more
+        assert!(!viewer.replace_match(&params, "XX"));
+        // the next one forward
+        assert!(matches!(viewer.search_ex(&params, true, false, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 7);
+        // Skip steps over it
+        assert!(matches!(viewer.search_ex(&params, true, false, true), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 11);
+        assert!(viewer.replace_match(&params, "YY"));
+        assert_eq!(text(&mut viewer), "XX bar foo\nYY\n");
+        // nothing is left ahead: the one before the cursor makes it a wrap
+        assert!(matches!(viewer.search_ex(&params, true, false, false), SearchOutcome::WrapAvailable));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn replace_all_goes_from_the_cursor_to_the_end_as_one_undo() {
+        let path = temp_file("replace-all.txt", b"a b a b a\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        viewer.cursor_at(2);
+        let params = SearchParams { text: "a".into(), ..SearchParams::default() };
+        assert_eq!(viewer.replace_rest(&params, "X"), Some(2));
+        assert_eq!(text(&mut viewer), "a b X b X\n");
+        assert_eq!(cursor_pos(&mut viewer), 9);
+        // one step of the editor's undo takes it all back
+        viewer.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert_eq!(text(&mut viewer), "a b a b a\n");
+        let missing = SearchParams { text: "zzz".into(), ..SearchParams::default() };
+        assert_eq!(viewer.replace_rest(&missing, "X"), Some(0));
+        // a replacement that holds the search itself does not loop
+        viewer.cursor_at(0);
+        let grown = SearchParams { text: "X".into(), ..SearchParams::default() };
+        assert_eq!(viewer.replace_rest(&params, "XX"), Some(3));
+        assert_eq!(text(&mut viewer), "XX b XX b XX\n");
+        // what was put in place is not searched again: the next one is
+        // searched from the end of it
+        assert_eq!(cursor_pos(&mut viewer), 10);
+        viewer.cursor_at(0);
+        assert!(matches!(viewer.search_ex(&grown, true, false, false), SearchOutcome::Found));
+        assert!(viewer.replace_match(&grown, "XY"));
+        assert_eq!(cursor_pos(&mut viewer), 2);
+        assert!(matches!(viewer.search_ex(&grown, true, false, false), SearchOutcome::Found));
+        // the X right after it is its own match (`XX` was two of them)
+        assert_eq!(cursor_pos(&mut viewer), 2);
+        assert_eq!(text(&mut viewer), "XYX b XX b XX\n");
+        assert!(viewer.replace_match(&grown, "XY"));
+        assert!(matches!(viewer.search_ex(&grown, true, false, false), SearchOutcome::Found));
+        assert_eq!(cursor_pos(&mut viewer), 7);
+        let broken = SearchParams { text: "[unclosed".into(), regex: true, ..SearchParams::default() };
+        assert_eq!(viewer.replace_rest(&broken, "X"), None);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn replace_expands_the_groups_of_a_regular_expression() {
+        let path = temp_file("replace-regex.txt", b"one two\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let params = SearchParams { text: r"(\w+) (\w+)".into(), regex: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search_ex(&params, true, false, false), SearchOutcome::Found));
+        assert_eq!(viewer.match_and_replacement(&params, "$2 $1"), Some(("one two".into(), "two one".into())));
+        assert!(viewer.replace_match(&params, "$2 $1"));
+        assert_eq!(text(&mut viewer), "two one\n");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
