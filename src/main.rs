@@ -701,6 +701,11 @@ impl App {
                 viewer::Outcome::SearchNext => self.repeat_editor_search(viewer, true),
                 viewer::Outcome::SearchPrev => self.repeat_editor_search(viewer, false),
                 viewer::Outcome::Replace => self.open_editor_replace(viewer),
+                viewer::Outcome::Help(topic) => {
+                    let (cols, rows) = self.size;
+                    self.under.push(Overlay::Viewer(viewer));
+                    self.overlay = Overlay::Help(Box::new(help::Help::editor(topic, cols, rows)));
+                }
             },
             Overlay::List(list) => self.list_key(*list, key),
             Overlay::ColorPick(mut picker) => {

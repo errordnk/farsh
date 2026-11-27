@@ -57,13 +57,20 @@ over the shell screen.
   (F2 save, F6 viewer, F10/Esc quit and ask about changes, Shift+F10 save and
   quit). F3's viewer is the same screen read-only; F6 switches. F7 is Far's
   Search dialog (`viewer::search_dialog`: search for, Word/Selection, Case
-  sensitive, Whole words, Regular expressions, Fuzzy grey; Find next, Find
+  sensitive, Whole words, Fuzzy, Regular expressions; Find next, Find
   previous, All with the list of lines, Cancel) in the viewer AND the editor
   of a text file, Shift+F7 the next match, Alt+F7 the previous; the end of the
   file asks to continue from the other side (the user's request of
   2026-11-27). A picture or a document Som shows has no F7. The search itself
   is fresh's (`SearchQuery`, the window's highlights); the parameters are
-  `App::editor_search`, kept from F3 to F4 and back. Ctrl+F7 in the editor
+  `App::editor_search`, kept from F3 to F4 and back. Fuzzy is Far's
+  `fuzzy_searcher_impl` (far/string_utils.cpp), 2026-11-27: the text and the
+  needle are compared with ligatures opened, the marks dropped and fullwidth
+  characters folded (`viewer::Matcher`/`fold_char`, unicode-normalization +
+  unicode-general-category), lowercased unless Case sensitive; every search
+  goes through `Matcher::find` (fresh's regex, or `fuzzy_matches` chunk by
+  chunk with the offsets mapped back to the buffer). Regular expressions win:
+  the check box is grey while they are on (`fuzzy_enabled`), its state kept. Ctrl+F7 in the editor
   (only F4, as in Far) is the replace (`viewer::replace_dialog`: the Search
   dialog with Replace with; Replace, Replace all, All, Cancel; Far's
   `DoSearchReplace`, 2026-11-27): Replace finds forward from the cursor, the
@@ -409,6 +416,18 @@ over the shell screen.
     (fuzzy and regex grey: not there yet), Shift+F2's plugins list (empty:
     no plugin has help yet). Checked against Far's console dump: the same
     cells. `<!Macro:…>` lists are skipped (farsh has no macros).
+  - F1 in the built-in editor (F4) and the viewer (F3) is farsh's own help
+    for them, not Far's (2026-11-27): `assets/help/EditorEng.hlf` and
+    `EditorRus.hlf` in the same .hlf format, the language of Language.Help,
+    shown by the same viewer (`Help::editor`, a `Help` is bound to its
+    `HelpFile`). Topics: Contents, Editor, Viewer, Search, Mouse, Settings,
+    Help. The keys written there were probed in the embedded fresh, not
+    guessed; a test keeps the two files' topics equal and every link
+    resolvable. The keys FRESH's own UI still gets in the editor (not in
+    the help, as they are not farsh's): Ctrl+N (a new empty document
+    replaces the file on the screen), Ctrl+P (fresh's command palette),
+    Ctrl+E and Ctrl+B (its file explorer), Ctrl+O (its open dialog), F11
+    (its tab bar).
   - `far:config` (typed, Enter; `src/farconfig.rs`) is Far 3.0.6446's
     AdvancedConfig cell for cell (checked against Far's console dump): all
     297 settings from `src/farconfig_data.rs`, generated from the real Far's

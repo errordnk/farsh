@@ -18,6 +18,10 @@ flate2 = "1.1.10"
 portable-pty = "0.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Far's fuzzy search of the editor (src/viewer.rs): the text and the needle are compared
+# with ligatures opened and the marks dropped
+unicode-normalization = "0.1"
+unicode-general-category = "1"
 # SRP's protocol, as Som's own crate (a rev of Som, moved on deliberately)
 srp_client = { git = "https://github.com/errordnk/som", rev = "6bda4316cc10256d629c47d7925c4dd1f77350d5" }
 sevenz-rust2 = { version = "0.24.2", features = ["deflate"] }

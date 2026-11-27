@@ -212,7 +212,7 @@ knowing in case you have forgotten.
 | `F9` | the menu: Left, Files, Commands, Options (Themes is there), Right |
 | `Ctrl+1`…`Ctrl+0` | Far's ten view modes |
 | `Ctrl+F3`…`Ctrl+F12` | sorting |
-| `F1` | Far's help, with links |
+| `F1` | Far's help with links over the panels; in the editor and the viewer farsh's own help for them |
 | `far:config` + `Enter` | every setting |
 | `F10` | quit |
 
@@ -224,8 +224,12 @@ leave the dialog and go to a match; `Shift+F7` and `Alt+F7` then step to the
 next and the previous one, and at the end of the file (its beginning, when
 going back) Far asks whether to continue from the other side. `All` lists
 every line with a match, and choosing one goes to it. The matches are
-highlighted in the text. The last search is kept while farsh runs and is
-shared by the viewer and the editor. A picture, a video or a document that Som
+highlighted in the text. `Fuzzy search` is Far's: the text and what is
+searched for are compared with ligatures opened (`ﬁ` is `fi`), accents dropped
+(`é` is `e`) and fullwidth letters and digits folded, so `cafe` finds `café`.
+It works with `Whole words` and `Case sensitive`; while `Regular expressions`
+is on the check box is grey, as in Far. The last search is kept while farsh
+runs and is shared by the viewer and the editor. A picture, a video or a document that Som
 shows has nothing to search: `F7` does nothing there.
 
 `Ctrl+F7` in the editor (`F4`) is Far's replace: the same dialog with
@@ -236,7 +240,10 @@ place: `Replace`, `Replace all`, `Skip` or `Cancel`. `Replace all` changes
 every match from the cursor to the end of the file, as in Far. With
 `Regular expressions` on, the replacement takes `$1`, `${name}`, `\n` and
 `\t`; without it every character stands for itself. A replace is one step of
-the editor's undo. The viewer (`F3`) has no replace.
+the editor's undo. `F1` in the editor and in the viewer is farsh's own help for them
+(the keys, search and replace, the mouse, the settings), in the help language
+of Options > Languages. `Fuzzy search` works here too: `café` is found by `cafe`
+and replaced as it is written in the file. The viewer (`F3`) has no replace.
 
 ## License
 

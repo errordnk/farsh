@@ -21,6 +21,10 @@ use crate::palette;
 
 const ENG: &str = include_str!("../assets/help/FarEng.hlf");
 const RUS: &str = include_str!("../assets/help/FarRus.hlf");
+/// F1 in the built-in editor and the viewer (`src/viewer.rs`): farsh's own
+/// help for them, in the help language.
+const EDITOR_ENG: &str = include_str!("../assets/help/EditorEng.hlf");
+const EDITOR_RUS: &str = include_str!("../assets/help/EditorRus.hlf");
 
 const CONTENTS: &str = "Contents";
 const FOUND_CONTENTS: &str = "__FoundContents__";
@@ -69,6 +73,17 @@ fn help_file() -> &'static HelpFile {
         RUSSIAN.get_or_init(|| HelpFile::parse(RUS))
     } else {
         ENGLISH.get_or_init(|| HelpFile::parse(ENG))
+    }
+}
+
+/// The help file of F1 in the built-in editor and the viewer.
+fn editor_help_file() -> &'static HelpFile {
+    static ENGLISH: OnceLock<HelpFile> = OnceLock::new();
+    static RUSSIAN: OnceLock<HelpFile> = OnceLock::new();
+    if crate::settings::string("Language.Help") == "Russian" {
+        RUSSIAN.get_or_init(|| HelpFile::parse(EDITOR_RUS))
+    } else {
+        ENGLISH.get_or_init(|| HelpFile::parse(EDITOR_ENG))
     }
 }
 
@@ -129,6 +144,8 @@ pub struct Help {
     screen: (u16, u16),
     color_char: Option<char>,
     plugin_contents: String,
+    /// The help file the topics come from: Far's, or the built-in editor's.
+    file: &'static HelpFile,
     /// The topic Far could not find, for its message.
     not_found: Option<String>,
     mouse_down: Option<(i32, i32, i32, i32)>,
@@ -141,7 +158,17 @@ pub struct Help {
 impl Help {
     /// Far's help::show(topic) on a screen of `cols` by `rows`.
     pub fn new(topic: &str, cols: u16, rows: u16) -> Self {
+        Self::in_file(help_file(), topic, cols, rows)
+    }
+
+    /// The same over farsh's help for the built-in editor and the viewer.
+    pub fn editor(topic: &str, cols: u16, rows: u16) -> Self {
+        Self::in_file(editor_help_file(), topic, cols, rows)
+    }
+
+    fn in_file(file: &'static HelpFile, topic: &str, cols: u16, rows: u16) -> Self {
         let mut help = Self {
+            file,
             data: StackData { topic: topic.to_string(), ..Default::default() },
             stack: vec![],
             list: vec![],
@@ -226,7 +253,7 @@ impl Help {
             self.read_documents_help();
             return true;
         }
-        let file = help_file();
+        let file = self.file;
         self.color_char = file.color_char;
         self.plugin_contents = file.plugin_contents.clone();
         self.list.clear();
@@ -1548,6 +1575,69 @@ mod tests {
         assert!(found);
         assert_eq!(fix, 4);
         assert!(list.iter().any(|l| text(l).contains("Индекс файла помощи")));
+    }
+
+    /// The topics of a help file's text, and the topics its links go to.
+    fn topics_and_links(text: &'static str) -> (Vec<String>, Vec<String>) {
+        let (mut topics, mut links) = (Vec::new(), Vec::new());
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix('@') {
+                topics.push(name.to_string());
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find('~') {
+                let Some(close) = rest[at + 1..].find('~') else { break };
+                let after = &rest[at + 1 + close + 1..];
+                if let Some(topic) = after.strip_prefix('@')
+                    && let Some(end) = topic.find('@')
+                {
+                    links.push(topic[..end].to_string());
+                }
+                rest = after;
+            }
+        }
+        (topics, links)
+    }
+
+    #[test]
+    fn the_editor_help_in_both_languages_has_every_topic_it_links_to() {
+        let english = topics_and_links(EDITOR_ENG);
+        let russian = topics_and_links(EDITOR_RUS);
+        // the same topics, by the same names, in both languages
+        assert_eq!(english.0, russian.0);
+        for name in ["Contents", "Editor", "Viewer", "Search", "Mouse", "Settings", "Help"] {
+            assert!(english.0.iter().any(|t| t == name), "no topic {name}");
+        }
+        for (file, (topics, links)) in [(EDITOR_ENG, &english), (EDITOR_RUS, &russian)] {
+            for link in links {
+                assert!(topics.contains(link), "{file:?}: a link to {link}, which is not there");
+            }
+            let file = HelpFile::parse(file);
+            for topic in topics {
+                let (list, _, found, _) = layout(&file, topic, 90, file.color_char);
+                assert!(found && list.len() > 2, "topic {topic} does not lay out");
+            }
+        }
+    }
+
+    #[test]
+    fn f1_opens_the_editor_s_help_in_the_help_language() {
+        // the help language as it is set: English unless a test says otherwise
+        if crate::settings::string("Language.Help") != "Russian" {
+            let mut help = Help::editor("Editor", 100, 30);
+            let mut grid = Grid::new(100, 30);
+            help.paint(&mut grid);
+            let screen: String = (0..30).map(|y| grid.row(y).iter().map(|c| c.text.clone()).collect::<String>()).collect::<Vec<_>>().join("\n");
+            assert!(screen.contains("The editor (F4)") && screen.contains("Ctrl+Z") && screen.contains("Alt+Up, Alt+Down"), "{screen}");
+        }
+        // the Russian one lays out too, and tells of the same keys
+        let file = HelpFile::parse(EDITOR_RUS);
+        let (list, fix, found, _) = layout(&file, "Search", 90, file.color_char);
+        assert!(found);
+        assert_eq!(fix, 2);
+        assert!(list.iter().any(|l| text(l.as_slice()).contains("Регулярные выражения") || text(l.as_slice()).contains("Fuzzy search")), "{:?}", list.iter().map(|l| text(l.as_slice())).collect::<Vec<_>>());
+        // a topic that is not there is not found
+        assert!(!layout(&file, "PanelCmd", 90, file.color_char).2);
     }
 
     #[test]

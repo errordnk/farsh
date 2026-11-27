@@ -1,0 +1,172 @@
+.Language=English,English
+.Options CtrlColorChar=\
+.Options CtrlStartPosChar=^<wrap>
+.Options TabSize=8
+
+@Contents
+$^#farsh#
+$^#The built-in editor and viewer#
+$ #Contents#
+ ~The editor (F4)~@Editor@
+ ~The viewer (F3)~@Viewer@
+ ~Search and replace~@Search@
+ ~Mouse~@Mouse@
+ ~Settings~@Settings@
+ ~Using the help~@Help@
+
+@Editor
+$^#The editor#
+$ #The editor (F4)#
+ #F4# opens the file under the panel's cursor in farsh's built-in editor: the fresh editor inside Far's screen, with the status bar above the text and the key bar below it. A file that does not exist yet is opened as a new one and written by the first #F2#. The name of the file is on the left of the status bar, #modified# appears there as soon as the text differs from the file.
+
+ #Editing#
+ The characters typed go at the cursor. #Enter# starts a new line, #Tab# puts as many spaces as the tab size is, #Backspace# and #Delete# remove a character, #Ctrl+Backspace# and #Ctrl+Delete# a word, #Ctrl+K# the rest of the line from the cursor.
+ #Alt+Up#, #Alt+Down#
+ ^<wrap>move the line the cursor is on up or down
+ What is selected is replaced by the first character typed over it.
+ #Ctrl+Z#
+ ^<wrap>undo the last change
+ #Ctrl+Y#
+ ^<wrap>redo it
+ #Ctrl+C#
+ ^<wrap>copy the selection to the clipboard
+ #Ctrl+X#
+ ^<wrap>cut it
+ #Ctrl+V#
+ ^<wrap>paste from the clipboard
+
+ #Moving and selecting#
+ #Left#, #Right#, #Up#, #Down#
+ ^<wrap>one character or one line
+ #Ctrl+Left#, #Ctrl+Right#
+ ^<wrap>a word
+ #Home#, #End#
+ ^<wrap>the start and the end of the line
+ #Ctrl+Home#, #Ctrl+End#
+ ^<wrap>the start and the end of the file
+ #PgUp#, #PgDn#
+ ^<wrap>a page
+ #Shift#
+ ^<wrap>held with any of these keys selects on the way
+ #Ctrl+A#
+ ^<wrap>select the whole file
+
+ #Far's keys#
+ #F1#
+ ^<wrap>this help
+ #F2#, #Ctrl+S#
+ ^<wrap>save the file
+ #F6#
+ ^<wrap>the same file in the viewer, read-only; #F6# again is back to the editor, the changes stay
+ #F7#, #Shift+F7#, #Alt+F7#
+ ^<wrap>search, the next match, the previous match
+ #Ctrl+F7#
+ ^<wrap>replace
+ #F12#
+ ^<wrap>the list of the screens: editors and viewers opened before, to switch between them
+ #Shift+F10#
+ ^<wrap>save and close
+ #Esc#, #F10#
+ ^<wrap>close; when there are changes not saved, farsh asks whether to save them
+ More in ~Search and replace~@Search@, ~Mouse~@Mouse@ and ~Settings~@Settings@.
+
+@Viewer
+$^#The viewer#
+$ #The viewer (F3)#
+ #F3# shows the file under the panel's cursor, read-only, on the editor's screen. The keys are the editor's ~moving and selecting~@Editor@ ones, with Far's keys of a viewer:
+ #Enter#, #Down#
+ ^<wrap>a line down
+ #Space#, #PgDn#
+ ^<wrap>a page down
+ #PgUp#
+ ^<wrap>a page up
+ #Home#, #End#
+ ^<wrap>the start and the end of the file
+ #F7#, #Shift+F7#, #Alt+F7#
+ ^<wrap>search, the next match, the previous match, as in the editor
+ #F6#
+ ^<wrap>the same file in the editor
+ #F1#
+ ^<wrap>this help
+ #F12#
+ ^<wrap>the list of the screens
+ #Esc#, #F3#, #F10#, #Q#
+ ^<wrap>close
+ Long lines are wrapped in the viewer, and line numbers are shown, as the viewer's settings say.
+ A picture, a video, an audio file or a document is shown by Som in the same place. It has no text to move through: #Up# and #Down# (in a document #Enter# and #Space# too) scroll it, #Home# and #End# go to its start and end; in a video #A# and #S# with a number choose the audio and the subtitle stream, #N# and #P# the next and the previous track of a list.
+
+@Search
+$^#Search and replace#
+$ #Search and replace#
+ #F7# opens Far's Search dialog, the same in the editor and in the viewer.
+ #Search for#
+ ^<wrap>what to look for; #Word# and #Selection# put the word under the cursor or the selected text there
+ #Case sensitive#, #Whole words#
+ ^<wrap>as they say
+ #Fuzzy search#
+ ^<wrap>the way a character is written does not matter: a ligature counts as its letters, an accented letter as the plain one, a fullwidth letter or digit as the ordinary one
+ #Regular expressions#
+ ^<wrap>the search text is a regular expression
+ #Find next#, #Find previous#
+ ^<wrap>close the dialog and go to a match; #Shift+F7# and #Alt+F7# then go to the next and the previous one
+ #All#
+ ^<wrap>every line with a match in a list; choosing a line goes to it
+ At the end of the file (at its beginning, when going back) farsh asks whether to continue from the other side. The matches are highlighted in the text. The last search is kept while farsh runs, for the editor and the viewer both.
+
+ #Replace#
+ In the editor #Ctrl+F7# is the same dialog with #Replace with#.
+ #Replace#
+ ^<wrap>goes to the next match, the one under the cursor first, and asks about each one: #Replace#, #Replace all#, #Skip#, #Cancel#
+ #Replace all#
+ ^<wrap>every match from the cursor to the end of the file, as in Far
+ With regular expressions the replacement takes the groups #$1# and #${name}#, and the escapes of a newline and of a tab. Without them every character of the replacement stands for itself, and with the fuzzy search #cafe# finds #café#, which is replaced as it is written in the file. A replace is one step of the editor's undo: #Ctrl+Z# takes it all back.
+
+@Mouse
+$^#Mouse#
+$ #Mouse#
+ #A click#
+ ^<wrap>puts the cursor there
+ #The wheel#
+ ^<wrap>scrolls the text
+ #A drag with the left button#
+ ^<wrap>selects the text; when the button is let go, the selection is copied to the clipboard
+ #A click on the key bar#
+ ^<wrap>is the key it names
+
+@Settings
+$^#Settings#
+$ #Settings#
+ The editor and the viewer take their settings from farsh's own configuration, which #far:config# on the command line opens; they are in the #Editor# and #Viewer# groups there.
+ #Editor.TabSize#
+ ^<wrap>how many spaces #Tab# puts
+ #Editor.ShowLineNumbers#
+ ^<wrap>line numbers on the left in the editor
+ #Editor.HighlightCurrentLine#
+ ^<wrap>the line the cursor is on is marked in the editor
+ #Editor.ShowKeyBar#
+ ^<wrap>the key bar under the editor
+ #Viewer.TabSize#, #Viewer.ShowLineNumbers#, #Viewer.HighlightCurrentLine#, #Viewer.ShowKeyBar#
+ ^<wrap>the same for the viewer
+ The colors are Options > Colors: #Editor.Text# and #Viewer.Text#. The syntax highlighting is fresh's own, by the file's name.
+
+@Help
+$^#Help#
+$ #Using the help#
+ The help is shown over what was on the screen; closing it returns there.
+ #Tab#, #Shift+Tab#, #Right#, #Left#
+ ^<wrap>the next and the previous link
+ #Enter#
+ ^<wrap>follow the link
+ #Alt+F1#, #Backspace#
+ ^<wrap>the topic before
+ #Shift+F1#
+ ^<wrap>the contents
+ #F7#
+ ^<wrap>search in the help: every topic with the text is listed, choosing one goes to it
+ #F5#
+ ^<wrap>the help window of the whole screen and back
+ #Alt+F9#
+ ^<wrap>the video mode
+ #Esc#, #F10#
+ ^<wrap>close the help
+ #F1# in the editor and the viewer is this help; over the panels it is Far's own help, with everything about the panels, the command line and the menus. The language of the help is Options > Languages, the help language.

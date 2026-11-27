@@ -71,6 +71,8 @@ pub struct SearchParams {
     pub case_sensitive: bool,
     pub whole_words: bool,
     pub regex: bool,
+    /// Far's `Fuzzy search`: ligatures, accents and the like do not matter.
+    pub fuzzy: bool,
 }
 
 impl SearchParams {
@@ -80,9 +82,185 @@ impl SearchParams {
             case_sensitive: values.checked("case"),
             whole_words: values.checked("words"),
             regex: values.checked("regex"),
+            fuzzy: values.checked("fuzzy"),
+        }
+    }
+
+    /// `Err` when the search cannot be made: a regular expression that does
+    /// not compile.
+    fn matcher(&self) -> Result<Matcher, String> {
+        Matcher::new(self)
+    }
+}
+
+/// How a search finds its matches: fresh's regular expression (the text
+/// itself when `regex` is off), or Far's fuzzy one.
+enum Matcher {
+    Regex(fresh::model::buffer::SearchQuery),
+    Fuzzy { needle: String, lower: bool, whole_words: bool },
+}
+
+impl Matcher {
+    /// Regular expressions win over the fuzzy search, as in Far (its check
+    /// box is grey while they are on).
+    fn new(params: &SearchParams) -> Result<Self, String> {
+        if params.fuzzy && !params.regex {
+            let (mut needle, lower) = (String::new(), !params.case_sensitive);
+            for c in params.text.chars() {
+                fold_char(c, lower, &mut needle);
+            }
+            return Ok(Self::Fuzzy { needle, lower, whole_words: params.whole_words });
+        }
+        fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive).map(Self::Regex).map_err(|e| e.to_string())
+    }
+
+    /// How far before a place a match of this search can begin.
+    fn overlap(&self) -> usize {
+        match self {
+            Self::Regex(query) => query.overlap,
+            Self::Fuzzy { needle, .. } => needle.chars().count() * 4 + 4,
+        }
+    }
+
+    /// Up to `limit` matches within `from..to` of the buffer, each after the
+    /// end of the one before it; `Err` when the buffer cannot be read.
+    fn find(&self, state: &mut fresh::state::EditorState, from: usize, to: usize, limit: usize) -> Result<Vec<(usize, usize)>, String> {
+        match self {
+            Self::Regex(query) => state.buffer.find_regex_matches(query, from..to, limit).map_err(|e| e.to_string()),
+            Self::Fuzzy { needle, lower, whole_words } => Ok(fuzzy_matches(state, needle, *lower, *whole_words, from, to, limit)),
         }
     }
 }
+
+/// Far's fuzzy search (`fuzzy_searcher_impl`): the text and the needle are
+/// brought to the same form, ligatures opened (`ﬁ` is `fi`), the marks
+/// dropped (`é` is `e`), fullwidth digits and the like folded, lowercase
+/// unless the case matters, and compared as plain text.
+fn fold_char(c: char, lower: bool, out: &mut String) {
+    use unicode_general_category::{get_general_category, GeneralCategory as C};
+    use unicode_normalization::UnicodeNormalization;
+    for d in c.nfkd() {
+        if matches!(get_general_category(d), C::NonspacingMark | C::EnclosingMark) {
+            continue;
+        }
+        if lower {
+            out.extend(d.to_lowercase());
+        } else {
+            out.push(d);
+        }
+    }
+}
+
+/// [`Matcher::find`] of the fuzzy search, a chunk of the buffer at a time.
+fn fuzzy_matches(state: &mut fresh::state::EditorState, needle: &str, lower: bool, whole_words: bool, from: usize, to: usize, limit: usize) -> Vec<(usize, usize)> {
+    use fresh::model::buffer::LOAD_CHUNK_SIZE;
+    let mut found = Vec::new();
+    if needle.is_empty() || limit == 0 {
+        return found;
+    }
+    let overlap = needle.chars().count() * 4 + 4;
+    // Where the current chunk begins: a match may begin before that, in the
+    // tail of the previous chunk, and is skipped (it was found there).
+    let mut start = from;
+    let mut end = from;
+    let (mut hay, mut starts, mut spans) = (String::new(), Vec::new(), Vec::new());
+    while start < to && found.len() < limit {
+        end = end.saturating_add(LOAD_CHUNK_SIZE).min(to);
+        let chunk_start = start.saturating_sub(overlap);
+        let text = state.get_text_range(chunk_start, end);
+        // a character cut by the end of the chunk belongs to the next one
+        let mut cut = text.len();
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let text = &text[..cut];
+        // the folded text; `starts` is where in it each character begins,
+        // `spans` where that character is in the buffer
+        hay.clear();
+        starts.clear();
+        spans.clear();
+        let mut at = chunk_start;
+        for c in text.chars() {
+            let before = hay.len();
+            fold_char(c, lower, &mut hay);
+            if hay.len() > before {
+                starts.push(before);
+                spans.push((at, at + c.len_utf8()));
+            }
+            at += c.len_utf8();
+        }
+        let mut searched = 0;
+        while let Some(at) = hay[searched..].find(needle) {
+            // the match is `first..end` of the folded text, whole characters of it
+            let (first, end) = (searched + at, searched + at + needle.len());
+            searched = end;
+            // the character the folded byte at or before `byte` belongs to
+            let character = |byte: usize| starts.partition_point(|&s| s <= byte) - 1;
+            let (pos, len) = {
+                let (start, _) = spans[character(first)];
+                (start, spans[character(end - 1)].1 - start)
+            };
+            if pos < start {
+                continue;
+            }
+            if whole_words && !whole_word(state, pos, pos + len) {
+                continue;
+            }
+            found.push((pos, len));
+            if found.len() == limit {
+                break;
+            }
+        }
+        if cut == 0 {
+            break;
+        }
+        start = chunk_start + cut;
+    }
+    found
+}
+
+/// The fuzzy search's `matches` (`pos`, `len`) in the buffer, in order,
+/// for the Search dialog's `All`: the 1-based line of each and the text of
+/// that line, as fresh's own search reports its matches.
+fn fuzzy_lines(state: &mut fresh::state::EditorState, matches: &[(usize, usize)]) -> Vec<(usize, String, usize, usize)> {
+    let len = state.buffer.len();
+    let (mut line, mut counted) = (1usize, 0usize);
+    let mut lines = Vec::with_capacity(matches.len());
+    for &(pos, mlen) in matches {
+        line += state.get_text_range(counted, pos).bytes().filter(|&b| b == b'\n').count();
+        counted = pos;
+        // the line's beginning: back from the match, further while none is found
+        let mut back = 160usize;
+        let line_start = loop {
+            let from = pos.saturating_sub(back);
+            let before = state.get_text_range(from, pos);
+            if let Some(i) = before.rfind('\n') {
+                break from + i + 1;
+            }
+            if from == 0 || back >= 1 << 16 {
+                // a character cut at `from` (shown as U+FFFD) is not shown
+                break from + usize::from(from > 0 && before.starts_with('\u{fffd}'));
+            }
+            back *= 4;
+        };
+        let mut context = state.get_text_range(line_start, pos);
+        context.push_str(&state.get_text_range(pos, (pos + mlen).min(len)));
+        let after = state.get_text_range((pos + mlen).min(len), (pos + mlen + 512).min(len));
+        context.push_str(after.split('\n').next().unwrap_or(""));
+        lines.push((line, context, pos, mlen));
+    }
+    lines
+}
+
+/// Whether the match `start..end` stands between non-word characters (as
+/// `\b` does for the regular expressions).
+fn whole_word(state: &mut fresh::state::EditorState, start: usize, end: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = state.get_text_range(start.saturating_sub(4), start);
+    let after = state.get_text_range(end, (end + 4).min(state.buffer.len()));
+    !before.chars().next_back().is_some_and(word) && !after.chars().next().is_some_and(word)
+}
+
 
 pub enum SearchOutcome {
     Found,
@@ -111,6 +289,8 @@ pub enum Outcome {
     /// Ctrl+F7 in the editor: open Far's Replace (the Search dialog with
     /// `Replace with`).
     Replace,
+    /// F1: farsh's help for the editor (`Editor`) or the viewer (`Viewer`).
+    Help(&'static str),
 }
 
 impl Viewer {
@@ -352,6 +532,7 @@ impl Viewer {
             return self.edit_key(key);
         }
         match key.code {
+            KeyCode::F(1) if plain => return Outcome::Help("Viewer"),
             // F7 search is available in view mode too (only for text files)
             KeyCode::F(7) if plain && self.editor.is_some() => return Outcome::Search,
             KeyCode::F(7) if shift && self.editor.is_some() => return Outcome::SearchNext,
@@ -407,6 +588,7 @@ impl Viewer {
         let plain = key.modifiers.is_empty();
         match key.code {
             KeyCode::F(2) if plain => self.save(),
+            KeyCode::F(1) if plain => return Outcome::Help("Editor"),
             KeyCode::F(7) if plain => return Outcome::Search,
             KeyCode::F(7) if shift => return Outcome::SearchNext,
             KeyCode::F(7) if alt => return Outcome::SearchPrev,
@@ -493,9 +675,9 @@ impl Viewer {
         if params.text.is_empty() {
             return SearchOutcome::NotFound;
         }
-        let query = match fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive) {
-            Ok(q) => q,
-            Err(e) => return SearchOutcome::InvalidRegex(e.to_string()),
+        let matcher = match params.matcher() {
+            Ok(m) => m,
+            Err(e) => return SearchOutcome::InvalidRegex(e),
         };
         let Some(editor) = &mut self.editor else { return SearchOutcome::NotFound };
         let (cursor_pos, buf_len, on_same_match) = {
@@ -518,11 +700,11 @@ impl Viewer {
                 } else {
                     cursor_pos
                 };
-                let ahead = state.buffer.find_regex_matches(&query, start..buf_len, 1).ok().and_then(|v| v.into_iter().next());
+                let ahead = matcher.find(state, start, buf_len, 1).ok().and_then(|v| v.into_iter().next());
                 if let Some(m) = ahead {
                     Ok(Some(m))
                 } else {
-                    let wrapped = state.buffer.find_regex_matches(&query, 0..start, 1).ok().and_then(|v| v.into_iter().next());
+                    let wrapped = matcher.find(state, 0, start, 1).ok().and_then(|v| v.into_iter().next());
                     match wrapped {
                         Some(m) if wrap => Ok(Some(m)),
                         Some(_) => Err(SearchOutcome::WrapAvailable),
@@ -530,11 +712,11 @@ impl Viewer {
                     }
                 }
             } else {
-                let before = find_last_match(&mut state.buffer, &query, 0, cursor_pos);
+                let before = find_last_match(state, &matcher, 0, cursor_pos);
                 if let Some(m) = before {
                     Ok(Some(m))
                 } else {
-                    let wrapped = find_last_match(&mut state.buffer, &query, cursor_pos, buf_len);
+                    let wrapped = find_last_match(state, &matcher, cursor_pos, buf_len);
                     match wrapped {
                         Some(m) if wrap => Ok(Some(m)),
                         Some(_) => Err(SearchOutcome::WrapAvailable),
@@ -560,32 +742,42 @@ impl Viewer {
         if params.text.is_empty() {
             return Ok(None);
         }
-        let query = fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive).map_err(|e| e.to_string())?;
+        let mut matcher = params.matcher()?;
         let Some(editor) = &mut self.editor else { return Ok(None) };
-        let (cursor_pos, found) = {
+        // each match: its line, the text of the line, where the match is in the buffer
+        let (cursor_pos, found): (usize, Vec<(usize, String, usize, usize)>) = {
             let ed = editor.session().editor();
             let pos = ed.active_cursors().primary().position;
             let state = ed.active_state_mut();
-            let mut search = fresh::model::buffer::BufferSearch::new(query, None, true, 10_000, &state.buffer);
-            search.run(&mut state.buffer, None).map_err(|e| e.to_string())?;
-            (pos, search.into_found())
+            let found = match &mut matcher {
+                Matcher::Regex(query) => {
+                    let mut search = fresh::model::buffer::BufferSearch::new(query.clone(), None, true, 10_000, &state.buffer);
+                    search.run(&mut state.buffer, None).map_err(|e| e.to_string())?;
+                    search.into_found().into_iter().map(|m| (m.line, m.context, m.byte_offset, m.length)).collect()
+                }
+                Matcher::Fuzzy { .. } => {
+                    let matches = matcher.find(state, 0, state.buffer.len(), 10_000)?;
+                    fuzzy_lines(state, &matches)
+                }
+            };
+            (pos, found)
         };
         if found.is_empty() {
             return Ok(None);
         }
-        let line_w = found.last().map_or(1, |m| m.line.to_string().len());
+        let line_w = found.last().map_or(1, |m| m.0.to_string().len());
         let mut line_count = 0usize;
         let mut last_line = 0usize;
         let mut entries = Vec::with_capacity(found.len());
         let mut matches = Vec::with_capacity(found.len());
-        for m in found {
-            if m.line != last_line {
+        for (line, context, pos, len) in found {
+            if line != last_line {
                 line_count += 1;
-                last_line = m.line;
+                last_line = line;
             }
-            let preview: String = m.context.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\t' { ' ' } else { c }).take(80).collect();
-            entries.push(crate::vmenu::Entry::new(format!("{:>line_w$} \u{2502} {preview}", m.line)));
-            matches.push((m.byte_offset, m.length));
+            let preview: String = context.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\t' { ' ' } else { c }).take(80).collect();
+            entries.push(crate::vmenu::Entry::new(format!("{:>line_w$} \u{2502} {preview}", line)));
+            matches.push((pos, len));
         }
         let mut menu = crate::vmenu::VMenu::with(&crate::lang::trs(&format!("Searching for {}", params.text)), entries);
         menu.bottom = crate::lang::trs(&format!("Occurrences: {}, lines: {}", matches.len(), line_count));
@@ -598,8 +790,8 @@ impl Viewer {
 
     /// The active search match when it starts at the cursor and is still a
     /// match of `params`: the one a replace asks about first.
-    fn match_under_cursor(&mut self, params: &SearchParams) -> Option<(fresh::model::buffer::SearchQuery, usize, usize)> {
-        let query = Self::query(params)?;
+    fn match_under_cursor(&mut self, params: &SearchParams) -> Option<(usize, usize)> {
+        let matcher = params.matcher().ok()?;
         if self.last_search.as_ref() != Some(params) {
             return None;
         }
@@ -610,8 +802,9 @@ impl Viewer {
         if range.is_empty() || range.start != pos {
             return None;
         }
-        let (found_pos, found_len) = ed.active_state_mut().buffer.find_regex_matches(&query, pos..usize::MAX, 1).ok()?.into_iter().next()?;
-        (found_pos == pos && found_len == range.len()).then_some((query, pos, found_len))
+        let state = ed.active_state_mut();
+        let (found_pos, found_len) = matcher.find(state, pos, state.buffer.len(), 1).ok()?.into_iter().next()?;
+        (found_pos == pos && found_len == range.len()).then_some((pos, found_len))
     }
 
     /// `None` for an empty text or a regular expression that does not compile.
@@ -626,26 +819,25 @@ impl Viewer {
     /// `replace` puts in its place (a regular expression's `$1`, `${name}`
     /// and `\n` expanded).
     pub fn match_and_replacement(&mut self, params: &SearchParams, replace: &str) -> Option<(String, String)> {
-        let (query, pos, len) = self.match_under_cursor(params)?;
-        let edits = self.replacements(params, &query, &[(pos, len)], replace);
+        let (pos, len) = self.match_under_cursor(params)?;
+        let edits = self.replacements(params, &[(pos, len)], replace);
         let with = edits[0].2.clone();
         let found = self.editor.as_mut()?.session().editor().active_state_mut().get_text_range(pos, pos + len);
         Some((found, with.clone()))
     }
 
-    /// What `replace` makes of each of the `matches` (`pos`, `len`).
-    fn replacements(&mut self, params: &SearchParams, query: &fresh::model::buffer::SearchQuery, matches: &[(usize, usize)], replace: &str) -> Vec<(usize, usize, String)> {
+    /// What `replace` makes of each of the `matches` (`pos`, `len`): the
+    /// groups of a regular expression expanded, otherwise the text itself.
+    fn replacements(&mut self, params: &SearchParams, matches: &[(usize, usize)], replace: &str) -> Vec<(usize, usize, String)> {
         let Some(editor) = &mut self.editor else { return Vec::new() };
+        let regex = if params.regex { Self::query(params) } else { None };
         let state = editor.session().editor().active_state_mut();
         matches
             .iter()
             .map(|&(pos, len)| {
-                let text = if replace.is_empty() {
-                    String::new()
-                } else if params.regex {
-                    state.buffer.expand_replacement(&query.regex, pos, len, replace).unwrap_or_else(|_| replace.to_string())
-                } else {
-                    replace.to_string()
+                let text = match (&regex, replace.is_empty()) {
+                    (Some(query), false) => state.buffer.expand_replacement(&query.regex, pos, len, replace).unwrap_or_else(|_| replace.to_string()),
+                    _ => replace.to_string(),
                 };
                 (pos, len, text)
             })
@@ -655,8 +847,8 @@ impl Viewer {
     /// Replaces the match under the cursor, leaving the cursor after what was
     /// put in its place (the next one is searched from there).
     pub fn replace_match(&mut self, params: &SearchParams, replace: &str) -> bool {
-        let Some((query, pos, len)) = self.match_under_cursor(params) else { return false };
-        let edits = self.replacements(params, &query, &[(pos, len)], replace);
+        let Some((pos, len)) = self.match_under_cursor(params) else { return false };
+        let edits = self.replacements(params, &[(pos, len)], replace);
         let end = pos + edits[0].2.len();
         self.substitute(&edits, &format!("Replace '{}'", params.text));
         self.cursor_at(end);
@@ -668,15 +860,15 @@ impl Viewer {
     /// editor's undo; how many were replaced. `None` for a regular
     /// expression that does not compile.
     pub fn replace_rest(&mut self, params: &SearchParams, replace: &str) -> Option<usize> {
-        let query = Self::query(params)?;
+        let matcher = params.matcher().ok()?;
         let editor = self.editor.as_mut()?;
         let (cursor, matches) = {
             let ed = editor.session().editor();
             let pos = ed.active_window().active_cursors().primary().position;
             let state = ed.active_state_mut();
-            (pos, state.buffer.find_regex_matches(&query, pos..state.buffer.len(), MAX_REPLACE).ok()?)
+            (pos, matcher.find(state, pos, state.buffer.len(), MAX_REPLACE).ok()?)
         };
-        let edits = self.replacements(params, &query, &matches, replace);
+        let edits = self.replacements(params, &matches, replace);
         let count = edits.len();
         let end = edits.last().map_or(cursor, |(pos, _, text)| pos + text.len());
         if count > 0 {
@@ -814,7 +1006,7 @@ pub fn search_dialog(params: &SearchParams, word: String, selection: String) -> 
         (Item::Separator(None), dialog::at(-1, 4)),
         (Item::Check { id: "case", label: "&Case sensitive", checked: params.case_sensitive, enabled: true }, dialog::at(5, 5)),
         (Item::Check { id: "words", label: "&Whole words", checked: params.whole_words, enabled: true }, dialog::at(5, 6)),
-        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: false, enabled: false }, dialog::at(5, 7)),
+        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: params.fuzzy, enabled: !params.regex }, dialog::at(5, 7)),
         (Item::Check { id: "regex", label: "R&egular expressions", checked: params.regex, enabled: true }, dialog::at(39, 5)),
         (Item::Separator(None), dialog::at(-1, 8)),
         (
@@ -863,7 +1055,7 @@ pub fn replace_dialog(params: &SearchParams, replace: &str, word: String, select
         (Item::Separator(None), dialog::at(-1, 6)),
         (Item::Check { id: "case", label: "&Case sensitive", checked: params.case_sensitive, enabled: true }, dialog::at(5, 7)),
         (Item::Check { id: "words", label: "&Whole words", checked: params.whole_words, enabled: true }, dialog::at(5, 8)),
-        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: false, enabled: false }, dialog::at(5, 9)),
+        (Item::Check { id: "fuzzy", label: "Fu&zzy search", checked: params.fuzzy, enabled: !params.regex }, dialog::at(5, 9)),
         (Item::Check { id: "regex", label: "R&egular expressions", checked: params.regex, enabled: true }, dialog::at(39, 7)),
         (Item::Check { id: "select_found", label: "Sele&ct found", checked: false, enabled: false }, dialog::at(39, 8)),
         (Item::Separator(None), dialog::at(-1, 10)),
@@ -883,6 +1075,17 @@ pub fn replace_dialog(params: &SearchParams, replace: &str, word: String, select
         dialog.enable_button(id, has_text);
     }
     dialog
+}
+
+/// Far's DM_ENABLE of the dialog's `Fuzzy search` check box: grey and
+/// untouchable while `on` is false, its state kept.
+fn fuzzy_enabled(dialog: &mut crate::dialog::Dialog, on: bool) {
+    use crate::dialog::Item;
+    let Some(index) = dialog.items().iter().position(|item| matches!(item, Item::Check { id: "fuzzy", .. })) else { return };
+    if let Some(Item::Check { enabled, .. }) = dialog.items_mut().get_mut(index) {
+        *enabled = on;
+    }
+    dialog.enable(index, on);
 }
 
 /// The buttons of the Replace dialog that need something to search for.
@@ -906,6 +1109,11 @@ fn search_dialog_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::
         Event::Edited("text") => {
             let empty = dialog.values().text("text").is_empty();
             set_buttons(dialog, !empty);
+        }
+        // regular expressions on: the fuzzy search is grey, its state kept (Far's DN_BTNHCLICK)
+        Event::Toggled("regex") => {
+            let on = !dialog.values().checked("regex");
+            fuzzy_enabled(dialog, on);
         }
         Event::Button("~word") => {
             let word = match dialog.action_mut() {
@@ -932,7 +1140,7 @@ fn search_dialog_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::
         Event::Closing(id) if buttons.contains(&id) => {
             let values = dialog.values();
             let params = SearchParams::from_values(&values);
-            if let Err(err) = fresh::model::buffer::SearchQuery::new(&params.text, params.regex, params.whole_words, params.case_sensitive) {
+            if let Err(err) = params.matcher() {
                 dialog.message_over("Error", &[&err.to_string()], &[("OK", "ok")]);
             }
         }
@@ -942,20 +1150,20 @@ fn search_dialog_hook(dialog: &mut crate::dialog::Dialog, event: crate::dialog::
 
 /// Finds the last match of `query` starting in `from..to`, stepping backward
 /// in chunks so large files do not scan from byte 0.
-fn find_last_match(buffer: &mut fresh::model::buffer::TextBuffer, query: &fresh::model::buffer::SearchQuery, from: usize, to: usize) -> Option<(usize, usize)> {
+fn find_last_match(state: &mut fresh::state::EditorState, matcher: &Matcher, from: usize, to: usize) -> Option<(usize, usize)> {
     if from >= to {
         return None;
     }
     let chunk = fresh::model::buffer::LOAD_CHUNK_SIZE;
     if to - from <= chunk * 4 {
-        return buffer.find_regex_matches(query, from..to, usize::MAX).ok()?.into_iter().last();
+        return matcher.find(state, from, to, usize::MAX).ok()?.into_iter().last();
     }
-    let overlap = query.overlap.max(4096);
+    let overlap = matcher.overlap().max(4096);
     let mut end = to;
     while end > from {
         let start = end.saturating_sub(chunk).max(from);
         let search_end = (end + overlap).min(to);
-        if let Ok(matches) = buffer.find_regex_matches(query, start..search_end, usize::MAX)
+        if let Ok(matches) = matcher.find(state, start, search_end, usize::MAX)
             && let Some(found) = matches.into_iter().rfind(|&(pos, _)| pos < end)
         {
             return Some(found);
@@ -1172,6 +1380,18 @@ mod tests {
     }
 
     #[test]
+    fn f1_asks_for_the_help_of_the_editor_or_the_viewer() {
+        let path = temp_file("f1.txt", b"hello
+");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        assert!(matches!(viewer.key(key(KeyCode::F(1))), Outcome::Help("Editor")));
+        assert!(matches!(viewer.key(KeyEvent::new(KeyCode::F(1), KeyModifiers::SHIFT)), Outcome::Open), "Shift+F1 is not F1");
+        let mut viewer = Viewer::open(&path).unwrap();
+        assert!(matches!(viewer.key(key(KeyCode::F(1))), Outcome::Help("Viewer")));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn search_dialog_renders_fars_controls_and_picks_word_and_selection() {
         let mut dialog = search_dialog(&SearchParams::default(), "alpha".into(), "beta".into());
         let mut grid = Grid::new(90, 20);
@@ -1325,6 +1545,7 @@ mod tests {
         assert_eq!(viewer.match_and_replacement(&params, "$2 $1"), Some(("one two".into(), "two one".into())));
         assert!(viewer.replace_match(&params, "$2 $1"));
         assert_eq!(text(&mut viewer), "two one\n");
+
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -1337,7 +1558,7 @@ mod tests {
         viewer.paint(&mut grid);
 
         // Case-insensitive whole word "foo": matches at 0, 15, 19 (not 8 inside fooBAR)
-        let params = SearchParams { text: "foo".into(), case_sensitive: false, whole_words: true, regex: false };
+        let params = SearchParams { text: "foo".into(), case_sensitive: false, whole_words: true, regex: false, fuzzy: false };
         assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
         assert_eq!(cursor_pos(&mut viewer), 0);
         assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
@@ -1356,7 +1577,7 @@ mod tests {
         assert_eq!(cursor_pos(&mut viewer), 15);
 
         // Case-sensitive + regex: "F[a-z]+" matches only "Foo" at 15.
-        let regex_params = SearchParams { text: "F[a-z]+".into(), case_sensitive: true, whole_words: false, regex: true };
+        let regex_params = SearchParams { text: "F[a-z]+".into(), case_sensitive: true, whole_words: false, regex: true, fuzzy: false };
         assert!(matches!(viewer.search(&regex_params, true, false), SearchOutcome::Found));
         assert_eq!(cursor_pos(&mut viewer), 15);
 
@@ -1415,7 +1636,113 @@ mod tests {
         assert!(all.menu.entries[1].text.contains("3 \u{2502} third target"));
         viewer.jump_to_match(all.matches[1].0, all.matches[1].1, &params);
         assert_eq!(cursor_pos(&mut viewer), all.matches[1].0);
-
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Where the active search match is in the editor (`pos`, `len`).
+    fn match_range(viewer: &mut Viewer) -> Option<(usize, usize)> {
+        let range = viewer.editor.as_mut().unwrap().session().editor().active_window().current_search_match_range()?;
+        Some((range.start, range.len()))
+    }
+
+    /// The line of every entry of the `All` list, with the match jumped to
+    /// by the last one chosen left out.
+    fn all_lines(viewer: &mut Viewer, params: &SearchParams) -> Vec<String> {
+        let all = viewer.search_all(params).unwrap().expect("matches");
+        all.menu.entries.iter().map(|e| e.text.clone()).collect()
+    }
+
+    #[test]
+    fn fuzzy_search_ignores_accents_ligatures_and_width() {
+        let path = temp_file("fuzzy.txt", "caf\u{e9} \u{fb01}le \u{ff2f}\u{ff2b} ok\n".as_bytes());
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let plain = SearchParams { text: "cafe".into(), ..SearchParams::default() };
+        assert!(matches!(viewer.search(&plain, true, false), SearchOutcome::NotFound), "without the fuzzy search the accents matter");
+        let params = SearchParams { text: "cafe".into(), fuzzy: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((0, 5)), "caf\u{e9} as it is in the file");
+        assert_eq!(viewer.match_and_replacement(&params, "X"), Some(("caf\u{e9}".into(), "X".into())));
+        assert!(viewer.replace_match(&params, "X"));
+        assert_eq!(text(&mut viewer), "X \u{fb01}le \u{ff2f}\u{ff2b} ok\n");
+        // a ligature is its letters, a fullwidth letter the plain one
+        let ligature = SearchParams { text: "file".into(), fuzzy: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search_ex(&ligature, true, false, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((2, 5)), "\u{fb01}le");
+        let width = SearchParams { text: "ok".into(), fuzzy: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search_ex(&width, true, false, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((8, 6)), "\u{ff2f}\u{ff2b}, not the plain ok after it");
+        // the case matters when asked: the fullwidth capitals only
+        let exact = SearchParams { text: "OK".into(), fuzzy: true, case_sensitive: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search_ex(&exact, true, false, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((8, 6)));
+        assert_eq!(viewer.match_and_replacement(&exact, "!"), Some(("\u{ff2f}\u{ff2b}".into(), "!".into())));
+        // backward too: a match that begins inside a ligature takes the whole of it
+        let inner = SearchParams { text: "ile".into(), fuzzy: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search_ex(&inner, false, false, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((2, 5)), "\u{fb01}le");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn fuzzy_search_whole_words_and_replace_all() {
+        let path = temp_file("fuzzy-words.txt", b"cat catalog\ncat\n");
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let word = SearchParams { text: "cat".into(), fuzzy: true, whole_words: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search(&word, true, false), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((0, 3)));
+        // the next whole word is on the second line, not the start of "catalog"
+        assert!(matches!(viewer.search_ex(&word, true, false, true), SearchOutcome::Found));
+        assert_eq!(match_range(&mut viewer), Some((12, 3)));
+        let part = SearchParams { text: "cat".into(), fuzzy: true, ..SearchParams::default() };
+        viewer.cursor_at(0);
+        assert_eq!(viewer.replace_rest(&part, "dog"), Some(3));
+        assert_eq!(text(&mut viewer), "dog dogalog\ndog\n");
+        // All lists a line per match, numbered
+        let all = SearchParams { text: "dog".into(), fuzzy: true, ..SearchParams::default() };
+        assert_eq!(all_lines(&mut viewer, &all), vec!["1 \u{2502} dog dogalog", "1 \u{2502} dog dogalog", "2 \u{2502} dog"]);
+        let none = SearchParams { text: "cat".into(), fuzzy: true, ..SearchParams::default() };
+        assert!(viewer.search_all(&none).unwrap().is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn regular_expressions_win_over_the_fuzzy_search() {
+        let path = temp_file("fuzzy-regex.txt", "caf\u{e9}\n".as_bytes());
+        let mut viewer = Viewer::open_edit(&path).unwrap();
+        let params = SearchParams { text: "caf.".into(), fuzzy: true, regex: true, case_sensitive: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search(&params, true, false), SearchOutcome::Found), "a regular expression, not the literal text");
+        assert_eq!(match_range(&mut viewer), Some((0, 5)));
+        // a regular expression that does not compile is still reported
+        let broken = SearchParams { text: "[unclosed".into(), fuzzy: true, regex: true, ..SearchParams::default() };
+        assert!(matches!(viewer.search(&broken, true, false), SearchOutcome::InvalidRegex(_)));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn fuzzy_check_box_is_grey_while_regular_expressions_are_on() {
+        let enabled = |dialog: &crate::dialog::Dialog| match dialog.items().iter().find(|i| matches!(i, crate::dialog::Item::Check { id: "fuzzy", .. })) {
+            Some(crate::dialog::Item::Check { enabled, checked, .. }) => (*enabled, *checked),
+            _ => panic!("no fuzzy check box"),
+        };
+        let params = SearchParams { text: "x".into(), fuzzy: true, ..SearchParams::default() };
+        let mut dialog = search_dialog(&params, String::new(), String::new());
+        assert_eq!(enabled(&dialog), (true, true));
+        // Regular expressions on (Alt+E): the fuzzy search is grey, still checked
+        assert!(matches!(dialog.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT)), crate::dialog::Outcome::Open));
+        assert_eq!(enabled(&dialog), (false, true));
+        assert!(dialog.values().checked("regex") && dialog.values().checked("fuzzy"));
+        // its hot key does nothing while it is grey
+        assert!(matches!(dialog.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT)), crate::dialog::Outcome::Open));
+        assert!(dialog.values().checked("fuzzy"));
+        // Regular expressions off: back, with the state kept
+        dialog.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
+        assert_eq!(enabled(&dialog), (true, true));
+        dialog.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT));
+        assert!(!dialog.values().checked("fuzzy"));
+        // the same in the Replace dialog
+        let both = SearchParams { text: "x".into(), fuzzy: true, regex: true, ..SearchParams::default() };
+        let dialog = replace_dialog(&both, "", String::new(), String::new());
+        assert_eq!(enabled(&dialog), (false, true));
+        std::fs::remove_dir_all(temp_file("fuzzy-dialog.txt", b"x").parent().unwrap()).unwrap();
     }
 }

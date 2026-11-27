@@ -328,15 +328,19 @@ F3; в F4 — решение ниже.
   выйти, F12 экраны; настройки Editor.TabSize и Editor.ShowKeyBar.
 - Шаг 5, вторая часть СДЕЛАНА (2026-11-27): поиск F7 — диалог Far
   (`viewer::search_dialog`: Search for, кнопки Word и Selection, Case sensitive,
-  Whole words, Regular expressions; Fuzzy search серое; Find next, Find
+  Whole words, Regular expressions; Find next, Find
   previous, All — список строк с совпадениями, Cancel). Работает и в F3, и в
   F4 текстового файла; Shift+F7 — следующее совпадение, Alt+F7 — предыдущее,
   в конце (начале) файла Far спрашивает, продолжать ли с другого края.
   Совпадения подсвечивает fresh (`SearchQuery`, подсветка окна), параметры
-  хранятся в `App::editor_search` и общие для F3 и F4.
+  хранятся в `App::editor_search` и общие для F3 и F4. Fuzzy search — как
+  в Far (`fuzzy_searcher_impl`): текст и образец сравниваются с раскрытыми
+  лигатурами, без диакритических знаков, с обычными вместо полноширинных
+  символов (`viewer::Matcher`, `fold_char`); при включённых регулярных
+  выражениях флажок серый. Работает в поиске и в замене (2026-11-27).
 - Шаг 5, третья часть СДЕЛАНА (2026-11-27): замена Ctrl+F7 в редакторе
-  (`viewer::replace_dialog`: Search for, Replace with, флажки поиска, серые
-  Fuzzy search и Select found; Replace, Replace all, All, Cancel). Replace
+  (`viewer::replace_dialog`: Search for, Replace with, флажки поиска, серое
+  Select found; Replace, Replace all, All, Cancel). Replace
   ищет вперёд от курсора — первым совпадение под ним — и про каждое
   спрашивает (Replace, Replace all, Skip, Cancel); Replace all — от курсора до
   конца файла. Правки идут через `apply_events_as_bulk_edit` fresh (один шаг

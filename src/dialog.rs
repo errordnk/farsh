@@ -696,6 +696,15 @@ impl Dialog {
         }
     }
 
+    /// The dialog's items, in their order.
+    pub(crate) fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub(crate) fn items_mut(&mut self) -> &mut [Item] {
+        &mut self.items
+    }
+
     pub fn values(&self) -> Values {
         let mut values = Values::default();
         for item in &self.items {
